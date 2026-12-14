@@ -1,96 +1,93 @@
 package ipfinder
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/helper"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudflare"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudfront"
 )
 
-// ServeHTTP is the middleware entrypoint.
-func (ipFinder *Ipfinder) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	peer := helper.ParseSocketIP(req.RemoteAddr)
-	source := ipFinder.sourceIP(req, peer)
-	matched := detectProvider(req)
-
-	// Step 1: direct path (no provider hints)
-	if matched == providers.Unknown {
-		helper.CleanInboundForwardingHeaders(req.Header)
-		ipFinder.applyTrusted(req, providers.Unknown, source)
-		ipFinder.next.ServeHTTP(rw, req)
+func (f *Ipfinder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := r.Header
+	peer := helper.SocketIP(r.RemoteAddr)
+	source := f.sourceIP(h, peer)
+	cf, aws := h.Values(cloudflare.ClientIPHeaderName), h.Values(cloudfront.ClientIPHeaderName)
+	if len(cf)+len(aws) > 0 {
+		h.Del(cloudflare.ClientIPHeaderName)
+		h.Del(cloudfront.ClientIPHeaderName)
+	}
+	if !source.IsValid() {
+		f.reject(w, h, providers.Unknown, "invalid_source", peer, source)
 		return
 	}
-
-	providerEdgeIP := net.ParseIP(source)
-
-	helper.CleanInboundForwardingHeaders(req.Header)
-
-	// Step 2: validate the selected edge against the advertised provider
-	switch ipFinder.checkEdge(matched, providerEdgeIP, time.Now()) {
+	if len(cf)+len(aws) == 0 {
+		f.forward(w, r, providers.Direct, source)
+		return
+	}
+	if len(cf) > 0 && len(aws) > 0 {
+		f.reject(w, h, providers.Unknown, "conflicting_headers", peer, source)
+		return
+	}
+	provider, values := providers.Cloudflare, cf
+	if len(aws) > 0 {
+		provider, values = providers.Cloudfront, aws
+	}
+	if len(values) != 1 {
+		f.reject(w, h, provider, "duplicate_header", peer, source)
+		return
+	}
+	switch f.checkEdge(provider, source, time.Now()) {
 	case edgePending:
-		// Keep the site available without trusting an unverified visitor header.
-		markUnverified(req)
-		req.Header.Set(helper.XRealIP, source)
-		req.Header.Set(helper.XForwardedFor, source)
-		ipFinder.next.ServeHTTP(rw, req)
+		// Never consume an unverified visitor address during startup.
+		f.forward(w, r, providers.Unknown, source)
 		return
 	case edgeUnavailable:
-		rw.Header().Set("Retry-After", "30")
-		http.Error(rw, "CDN ranges unavailable", http.StatusServiceUnavailable)
+		helper.CleanInboundForwardingHeaders(h)
+		f.rejections.Record(provider, "ranges_unavailable", peer, source)
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "CDN ranges unavailable", http.StatusServiceUnavailable)
 		return
 	case edgeRejected:
-		ipFinder.rejectUntrusted(rw, req, source)
+		f.reject(w, h, provider, "untrusted_edge", peer, source)
 		return
 	}
-
-	// Step 3: resolve client IP from provider header (fallback to edge)
-	clientIP := ipFinder.resolveClientIP(matched, req, source)
-	ipFinder.applyTrusted(req, matched, clientIP)
-
-	ipFinder.next.ServeHTTP(rw, req)
-}
-
-// detectProvider inspects headers to decide which provider hinted the request.
-func detectProvider(req *http.Request) providers.Provider {
-	switch {
-	case req.Header.Get(cloudflare.ClientIPHeaderName) != "":
-		return providers.Cloudflare
-	case req.Header.Get(cloudfront.ClientIPHeaderName) != "":
-		return providers.Cloudfront
-	default:
-		return providers.Unknown
+	raw := strings.TrimSpace(values[0])
+	var visitor netip.Addr
+	if provider == providers.Cloudflare {
+		visitor = helper.ParseIP(raw)
+	} else {
+		visitor = helper.ViewerIP(raw)
 	}
+	if !visitor.IsValid() {
+		f.reject(w, h, provider, "invalid_visitor", peer, source)
+		return
+	}
+	f.forward(w, r, provider, visitor)
 }
 
-// sourceIP walks only a continuous chain of trusted proxies. Each must
-// append its peer to XFF. Stop at the first untrusted hop, including a CDN.
-func (f *Ipfinder) sourceIP(req *http.Request, peer string) string {
-	if f.directDepth == 0 || len(f.proxies) == 0 {
+// Walk only contiguous trusted hops. Never skip a malformed hop or guess
+// which of multiple XFF fields the last proxy appended to.
+func (f *Ipfinder) sourceIP(h http.Header, peer netip.Addr) netip.Addr {
+	if f.directDepth == 0 || !peer.IsValid() {
 		return peer
 	}
-	values := req.Header.Values(helper.XForwardedFor)
+	values := h.Values(helper.XForwardedFor)
 	if len(values) != 1 {
 		return peer
 	}
 	rest := values[0]
-	for i := 0; i < f.directDepth && rest != "" && contains(f.proxies, net.ParseIP(peer)); i++ {
+	for i := 0; i < f.directDepth && rest != "" && contains(f.proxies, peer); i++ {
 		end := strings.LastIndexByte(rest, ',')
-		token := strings.TrimSpace(rest[end+1:])
-		ip := net.ParseIP(token)
-		if ip == nil {
-			host, port, err := net.SplitHostPort(token)
-			if err != nil || !validPort(port) || net.ParseIP(host) == nil {
-				break
-			}
-			token = host
+		ip := helper.ForwardedIP(strings.TrimSpace(rest[end+1:]))
+		if !ip.IsValid() {
+			break
 		}
-		peer = token
+		peer = ip
 		if end < 0 {
 			break
 		}
@@ -99,66 +96,31 @@ func (f *Ipfinder) sourceIP(req *http.Request, peer string) string {
 	return peer
 }
 
-func validPort(s string) bool {
-	if len(s) == 0 || len(s) > 5 {
-		return false
-	}
-	n := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-		n = n*10 + int(s[i]-'0')
-	}
-	return n > 0 && n <= 65535
-}
-
-// resolveClientIP pulls the client IP from the provider header; falls back to the validated edge.
-func (ipFinder *Ipfinder) resolveClientIP(provider providers.Provider, req *http.Request, fallback string) string {
-	var headerName string
-	switch provider {
-	case providers.Cloudflare:
-		headerName = cloudflare.ClientIPHeaderName
-	case providers.Cloudfront:
-		headerName = cloudfront.ClientIPHeaderName
-	}
-	if headerName != "" {
-		if ip := helper.ExtractClientIP(req.Header.Get(headerName)); net.ParseIP(ip) != nil {
-			return ip
+func (f *Ipfinder) forward(w http.ResponseWriter, r *http.Request, provider providers.Provider, ip netip.Addr) {
+	h := r.Header
+	// Set replaces every incoming value, so only delete optional headers.
+	h.Del(helper.Forwarded)
+	h.Del(helper.XCountry)
+	trusted := "yes"
+	if provider == providers.Unknown {
+		trusted = "no"
+	} else if f.geoIP != nil {
+		if code := f.geoIP.lookupCountryCode(ip); code != "" {
+			h.Set(helper.XCountry, code)
 		}
 	}
-	return fallback
+	h.Set(helper.XRealipFixerTrusted, trusted)
+	h.Set(helper.XRealipFixerProvider, string(provider))
+	addr := ip.String()
+	h.Set(helper.XForwardedFor, addr)
+	h.Set(helper.XRealIP, addr)
+	f.next.ServeHTTP(w, r)
 }
 
-// applyTrusted writes trusted headers and forwarding info.
-func (ipFinder *Ipfinder) applyTrusted(req *http.Request, provider providers.Provider, clientIP string) {
-	req.Header.Set(helper.XRealipFixerTrusted, "yes")
-	switch provider {
-	case providers.Cloudflare:
-		req.Header.Set(helper.XRealipFixerProvider, "cloudflare")
-	case providers.Cloudfront:
-		req.Header.Set(helper.XRealipFixerProvider, "cloudfront")
-	default:
-		req.Header.Set(helper.XRealipFixerProvider, "direct")
-	}
-	helper.AppendXFF(req.Header, clientIP)
-	req.Header.Set(helper.XRealIP, clientIP)
-	if countryCode := ipFinder.lookupCountryCode(clientIP); countryCode != "" {
-		req.Header.Set(helper.XCountry, countryCode)
-	}
-}
-
-// rejectUntrusted clears spoofable headers and stops the chain.
-func (ipFinder *Ipfinder) rejectUntrusted(rw http.ResponseWriter, req *http.Request, socketIP string) {
-	logger.LogWarn("Untrusted request from", "remote", socketIP)
-	markUnverified(req)
-	http.Error(rw, "You didn't say the magic word", http.StatusGone)
-}
-
-func markUnverified(req *http.Request) {
-	req.Header.Set(helper.XRealipFixerTrusted, "no")
-	req.Header.Set(helper.XRealipFixerProvider, "unknown")
-	req.Header.Del(helper.XCountry)
-	req.Header.Del(cloudflare.ClientIPHeaderName)
-	req.Header.Del(cloudfront.ClientIPHeaderName)
+func (f *Ipfinder) reject(w http.ResponseWriter, h http.Header, p providers.Provider, reason string, peer, edge netip.Addr) {
+	helper.CleanInboundForwardingHeaders(h)
+	f.rejections.Record(p, reason, peer, edge)
+	h.Set(helper.XRealipFixerTrusted, "no")
+	h.Set(helper.XRealipFixerProvider, "unknown")
+	http.Error(w, "Untrusted request", http.StatusGone)
 }

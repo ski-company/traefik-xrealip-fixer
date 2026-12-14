@@ -65,3 +65,23 @@ func FuzzReader(f *testing.F) {
 		}
 	})
 }
+
+func TestCountryPriority(t *testing.T) {
+	field := func(key, code string) string {
+		return string(byte(0x40+len(key))) + key + "\xe1\x48iso_code\x42" + code
+	}
+	country := field("country", "FR")
+	registered := field("registered_country", "US")
+	represented := field("represented_country", "JP")
+	for data, want := range map[string]string{
+		"\xe3" + represented + registered + country:   "FR",
+		"\xe3" + registered + country + represented:   "FR",
+		"\xe2" + represented + registered:             "US",
+		"\xe2" + field("country", "F1") + represented: "JP",
+		"\xe1" + field("country", "fr"):               "",
+	} {
+		if got := decodeCountry([]byte(data), 0); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

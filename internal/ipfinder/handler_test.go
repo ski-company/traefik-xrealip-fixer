@@ -3,9 +3,9 @@ package ipfinder
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -51,7 +51,11 @@ func TestForwarding(t *testing.T) {
 			req.RemoteAddr = tc.peer + ":443"
 			req.Header.Set("X-Forwarded-For", tc.xff)
 			if tc.cdn != "" {
-				req.Header.Set(tc.cdn, "203.0.113.15")
+				value := "203.0.113.15"
+				if tc.cdn == "CloudFront-Viewer-Address" {
+					value += ":443"
+				}
+				req.Header.Set(tc.cdn, value)
 			}
 			w := httptest.NewRecorder()
 			f.ServeHTTP(w, req)
@@ -116,7 +120,11 @@ func TestInitialLoad(t *testing.T) {
 				t.Helper()
 				req := httptest.NewRequest("GET", "/", nil)
 				req.RemoteAddr = "192.0.2.1:443"
-				req.Header.Set(tc.header, "203.0.113.8")
+				if tc.header == "CloudFront-Viewer-Address" {
+					req.Header.Set(tc.header, "203.0.113.8:443")
+				} else {
+					req.Header.Set(tc.header, "203.0.113.8")
+				}
 				req.Header.Set("X-Country", "FR")
 				req.Header.Set("X-Realip-Fixer-Trusted", "yes")
 				w := httptest.NewRecorder()
@@ -163,10 +171,10 @@ func TestInitialWindowLimits(t *testing.T) {
 	now := time.Now()
 	cfn.openUntil = now.Add(10 * time.Second)
 	defer func() { cfn.openUntil = time.Time{} }()
-	if f.checkEdge(providers.Cloudfront, net.ParseIP("2001:db8::1"), now) != edgePending {
+	if f.checkEdge(providers.Cloudfront, netip.MustParseAddr("2001:db8::1"), now) != edgePending {
 		t.Fatal("expected provisional IPv6 access")
 	}
-	if f.checkEdge(providers.Cloudfront, net.ParseIP("192.0.2.1"), cfn.openUntil) != edgeUnavailable {
+	if f.checkEdge(providers.Cloudfront, netip.MustParseAddr("192.0.2.1"), cfn.openUntil) != edgeUnavailable {
 		t.Fatal("deadline exceeded")
 	}
 }
@@ -217,5 +225,81 @@ func TestStartupMode(t *testing.T) {
 	cfg.StartupMode = "invalid"
 	if _, err := New(ctx, next, cfg, "test"); err == nil {
 		t.Fatal("invalid mode accepted")
+	}
+}
+
+func TestCDNHeaders(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := config.CreateConfig()
+	cfg.TrustIP = map[string][]string{"cloudflare": {"192.0.2.0/24"}, "cloudfront": {"192.0.2.0/24"}}
+	called := false
+	f, err := New(ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }), cfg, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		cf, aws []string
+		want    string
+	}{
+		{"conflict", []string{"203.0.113.1"}, []string{"203.0.113.2:443"}, ""},
+		{"repeated", []string{"", "203.0.113.1"}, nil, ""},
+		{"repeated AWS", nil, []string{"203.0.113.1:443", "203.0.113.2:443"}, ""},
+		{"empty", []string{""}, nil, ""},
+		{"list", []string{"203.0.113.1, 203.0.113.2"}, nil, ""},
+		{"port on CF", []string{"203.0.113.1:443"}, nil, ""},
+		{"missing port", nil, []string{"203.0.113.1"}, ""},
+		{"invalid port", nil, []string{"203.0.113.1:abc"}, ""},
+		{"overflow", nil, []string{"[2001:db8::1]:65536"}, ""},
+		{"zero", nil, []string{"203.0.113.1:0"}, ""},
+		{"zone", nil, []string{"[fe80::1%lo]:443"}, ""},
+		{"v4 mapped", []string{"::ffff:203.0.113.1"}, nil, "203.0.113.1"},
+		{"AWS v6", nil, []string{"2001:db8::1:443"}, "2001:db8::1"},
+		{"AWS bracketed", nil, []string{"[2001:db8::1]:65535"}, "2001:db8::1"},
+		{"CF v6", []string{"2001:db8::1:443"}, nil, "2001:db8::1:443"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			req := httptest.NewRequest("GET", "/", nil)
+			h := req.Header
+			for _, v := range tc.cf {
+				h.Add("CF-Connecting-IP", v)
+			}
+			for _, v := range tc.aws {
+				h.Add("CloudFront-Viewer-Address", v)
+			}
+			for _, k := range []string{"X-Real-IP", "X-Country", "Forwarded", "X-Forwarded-For"} {
+				h.Set(k, "old")
+			}
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, req)
+			if tc.want == "" {
+				if w.Code != 410 || called || h.Get("X-Realip-Fixer-Trusted") != "no" {
+					t.Fatalf("expected rejection: %d %v", w.Code, h)
+				}
+			} else if !called || h.Get("X-Realip-Fixer-Trusted") != "yes" {
+				t.Fatalf("missing trusted response: %v", h)
+			}
+			if h.Get("X-Real-IP") != tc.want || h.Get("X-Forwarded-For") != tc.want {
+				t.Fatal(h)
+			}
+			for _, k := range []string{"CF-Connecting-IP", "CloudFront-Viewer-Address", "Forwarded", "X-Country"} {
+				if len(h.Values(k)) > 0 {
+					t.Errorf("%s survived", k)
+				}
+			}
+		})
+	}
+}
+
+func TestForwardedBoundary(t *testing.T) {
+	f := &Ipfinder{directDepth: 2, proxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
+	peer := netip.MustParseAddr("192.0.2.1")
+	for _, values := range [][]string{{"203.0.113.1", "192.0.2.2"}, {"203.0.113.1, 192.0.2.2:0"}, {"203.0.113.1, 192.0.2.2:x"}, {"203.0.113.1, "}} {
+		h := http.Header{"X-Forwarded-For": values}
+		if got := f.sourceIP(h, peer); got != peer {
+			t.Errorf("%v returned %v", values, got)
+		}
 	}
 }

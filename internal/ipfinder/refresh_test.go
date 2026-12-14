@@ -3,7 +3,8 @@ package ipfinder
 import (
 	"context"
 	"errors"
-	"net"
+	"fmt"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestLastKnownGood(t *testing.T) {
 		if err := c.publish(invalid, now.Add(time.Hour)); err == nil {
 			t.Fatalf("accepted %v", invalid)
 		}
-		if !c.updated.Equal(now) || !contains(c.ranges, net.ParseIP("203.0.113.1")) {
+		if !c.updated.Equal(now) || !c.ranges.contains(netip.MustParseAddr("203.0.113.1")) {
 			t.Fatal("overwrote the last good copy")
 		}
 	}
@@ -92,4 +93,29 @@ func TestSharedRefresh(t *testing.T) {
 	if calls.Load() != 1 || c.updated.IsZero() {
 		t.Fatal("unexpected number of loads or missing data")
 	}
+}
+
+func TestRangeIndex(t *testing.T) {
+	values := []string{"2001:db8::/32", "2001:db8:1::/48", "192.0.2.0/25", "192.0.2.4/32"}
+	for i := 0; i < 100; i++ {
+		values = append(values, fmt.Sprintf("198.51.100.%d/32", i))
+	}
+	ranges, err := parseRanges(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := indexRanges(ranges)
+	check := func(s string) {
+		ip := netip.MustParseAddr(s)
+		if index.contains(ip) != contains(ranges, ip) {
+			t.Error(s)
+		}
+	}
+	for i := 0; i < 256; i++ {
+		check(fmt.Sprintf("192.0.2.%d", i))
+		check(fmt.Sprintf("198.51.100.%d", i))
+	}
+	check("2001:db8:1::1")
+	check("2001:db8:2::1")
+	check("2001:db9::1")
 }

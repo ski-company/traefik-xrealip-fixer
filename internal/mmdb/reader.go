@@ -244,32 +244,33 @@ func mapHeader(section []byte, offset int) (int, int) {
 // decodeCountry extracts the country ISO code from the data record at offset.
 // section is the full data section used for pointer resolution.
 func decodeCountry(section []byte, offset int) string {
+	// The order of fields in a map does not indicate country priority.
+	var registered, represented string
 	count, offset := mapHeader(section, offset)
 	for i := 0; i < count; i++ {
 		key, next, err := readString(section, offset, section, 0)
 		if err != nil {
 			return ""
 		}
-		offset = next
-
 		switch key {
-		case "country", "registered_country", "represented_country":
-			code := findISOCode(section, offset)
-			if code != "" {
+		case "country":
+			if code := findISOCode(section, next); code != "" {
 				return code
 			}
-			offset, err = skipValue(section, offset, 0)
-			if err != nil {
-				return ""
-			}
-		default:
-			offset, err = skipValue(section, offset, 0)
-			if err != nil {
-				return ""
-			}
+		case "registered_country":
+			registered = findISOCode(section, next)
+		case "represented_country":
+			represented = findISOCode(section, next)
+		}
+		offset, err = skipValue(section, next, 0)
+		if err != nil {
+			return ""
 		}
 	}
-	return ""
+	if registered != "" {
+		return registered
+	}
+	return represented
 }
 
 // findISOCode reads the "iso_code" string from the map at offset.

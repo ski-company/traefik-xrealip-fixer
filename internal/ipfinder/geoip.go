@@ -1,7 +1,8 @@
 package ipfinder
 
 import (
-	"net"
+	"context"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -15,24 +16,42 @@ type geoIPCache struct {
 	reader   *mmdb.Reader
 	settings geolite2.Config
 	refresh  refreshJob
+	users    int
 }
 
-// Share the common configuration without keeping obsolete keys forever.
-// Existing handlers keep their own cache when settings change.
+// Keep one reader per active set of credentials and endpoint, including
+// interleaved router instances with different settings.
 var geoMu sync.Mutex
-var currentGeo *geoIPCache
+var geoCaches = make(map[geolite2.Config]*geoIPCache)
 
-func newGeoIPCache(cfg *config.Config) *geoIPCache {
+func newGeoIPCache(ctx context.Context, cfg *config.Config) (*geoIPCache, error) {
 	settings := geolite2.Config{LicenseKey: strings.TrimSpace(cfg.GeoLite2LicenseKey), DownloadURL: strings.TrimSpace(cfg.GeoLite2DownloadURL)}
 	if settings.LicenseKey == "" {
-		return nil
+		return nil, nil
+	}
+	if err := geolite2.ValidateEndpoint(settings.DownloadURL); err != nil {
+		return nil, err
+	}
+	if settings.DownloadURL == "" {
+		settings.DownloadURL = geolite2.DefaultDownloadURL
 	}
 	geoMu.Lock()
-	defer geoMu.Unlock()
-	if currentGeo == nil || currentGeo.settings != settings {
-		currentGeo = &geoIPCache{settings: settings}
+	cache := geoCaches[settings]
+	if cache == nil {
+		cache = &geoIPCache{settings: settings}
+		geoCaches[settings] = cache
 	}
-	return currentGeo
+	cache.users++
+	geoMu.Unlock()
+	context.AfterFunc(ctx, func() {
+		geoMu.Lock()
+		cache.users--
+		if cache.users == 0 {
+			delete(geoCaches, settings)
+		}
+		geoMu.Unlock()
+	})
+	return cache, nil
 }
 
 func (g *geoIPCache) load() error {
@@ -50,20 +69,15 @@ func (g *geoIPCache) load() error {
 	return nil
 }
 
-func (f *Ipfinder) lookupCountryCode(clientIP string) string {
-	g := f.geoIP
-	if g == nil {
-		return ""
-	}
+func (g *geoIPCache) lookupCountryCode(ip netip.Addr) string {
 	g.mu.RLock()
 	reader := g.reader
 	g.mu.RUnlock()
 	if reader == nil {
 		return ""
 	}
-	ip := net.ParseIP(clientIP)
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return ""
 	}
-	return strings.ToUpper(strings.TrimSpace(reader.LookupCountryCode(ip)))
+	return reader.LookupCountryCode(ip.AsSlice())
 }

@@ -4,7 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -36,19 +37,88 @@ func TestExtractCountryDatabaseMissingMMDB(t *testing.T) {
 	}
 }
 
-func TestSanitizedDownloadErrorRedactsLicenseKey(t *testing.T) {
-	err := &url.Error{
-		Op:  "Get",
-		URL: "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=secret-key&suffix=tar.gz",
-		Err: errors.New("network down"),
+func TestRedirectPolicy(t *testing.T) {
+	origin, _ := url.Parse(DefaultDownloadURL + "?license_key=private")
+	via := []*http.Request{{URL: origin}}
+	for _, tc := range []struct {
+		dest string
+		ok   bool
+	}{
+		{DefaultDownloadURL, true},
+		{"https://" + maxMindStorage + "/signed", true},
+		{"https://" + maxMindStorage + "/?license_key=private", false},
+		{"http://download.maxmind.com/file", false},
+		{"https://other.invalid/file", false},
+		{"https://user:pass@download.maxmind.com/file", false},
+	} {
+		r, err := http.NewRequest("GET", tc.dest, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Referer", origin.String())
+		err = checkRedirect(r, via)
+		if (err == nil) != tc.ok || r.Header.Get("Referer") != "" {
+			t.Errorf("unexpected redirect decision for %s", r.URL.Host)
+		}
 	}
+}
 
-	got := sanitizedDownloadError(err).Error()
-	if strings.Contains(got, "secret-key") {
-		t.Fatalf("sanitizedDownloadError() leaked license key: %q", got)
+// Exercise net/http redirect handling without a listener or external network.
+type testTransport struct{ handler http.HandlerFunc }
+
+func (t testTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	t.handler(w, req)
+	return w.Result(), nil
+}
+
+func TestDownload(t *testing.T) {
+	archive := geoLite2Archive(t, map[string][]byte{"Country.mmdb": []byte("example")})
+	client := *httpClient
+	client.Transport = testTransport{handler: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			if r.URL.Query().Get("license_key") != "hidden-value" {
+				t.Error("missing key")
+			}
+			http.Redirect(w, r, "/file", 302)
+		case "/file":
+			if r.Referer() != "" {
+				t.Error("Referer sent")
+			}
+			w.Write(archive)
+		default:
+			http.Redirect(w, r, "http://example.invalid/"+r.URL.Query().Get("license_key"), 302)
+		}
+	}}
+	previous := httpClient
+	httpClient = &client
+	defer func() { httpClient = previous }()
+	const serverURL = "https://mirror.invalid"
+	cfg := Config{LicenseKey: "hidden-value", DownloadURL: serverURL + "/start"}
+	data, err := DownloadCountryDatabase(cfg)
+	if err != nil || string(data) != "example" {
+		t.Fatalf("download: %v", err)
 	}
-	if !strings.Contains(got, "license_key=redacted") {
-		t.Fatalf("sanitizedDownloadError() = %q, want redacted license key", got)
+	for _, endpoint := range []string{serverURL, "http://example.invalid", "https://hidden-value@host", "https://%zzhidden-value"} {
+		cfg.DownloadURL = endpoint
+		_, err = DownloadCountryDatabase(cfg)
+		if err == nil || strings.Contains(err.Error(), "hidden-value") {
+			t.Fatal("unsafe endpoint or error")
+		}
+	}
+}
+
+func TestArchiveLimits(t *testing.T) {
+	archive := geoLite2Archive(t, map[string][]byte{"Country.mmdb": []byte("db")})
+	for _, limits := range [][2]int64{{int64(len(archive) - 1), 4096}, {4096, 1024}} {
+		if _, err := extractArchive(bytes.NewReader(archive), limits[0], limits[1]); err == nil {
+			t.Fatal("accepted oversized archive")
+		}
+	}
+	archive[len(archive)-1] ^= 1
+	if _, err := ExtractCountryDatabase(bytes.NewReader(archive)); err == nil {
+		t.Fatal("accepted corrupt gzip")
 	}
 }
 

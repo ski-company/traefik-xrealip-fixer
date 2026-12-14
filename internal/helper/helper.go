@@ -3,7 +3,7 @@ package helper
 import (
 	"net"
 	"net/http"
-	"strconv"
+	"net/netip"
 	"strings"
 )
 
@@ -16,7 +16,7 @@ const (
 	XCountry             = "X-Country"
 )
 
-// cleanInboundForwardingHeaders removes spoofable forwarding headers.
+// CleanInboundForwardingHeaders removes spoofable forwarding headers.
 // We always set trusted values ourselves after validation.
 func CleanInboundForwardingHeaders(h http.Header) {
 	h.Del(XRealIP)
@@ -27,55 +27,60 @@ func CleanInboundForwardingHeaders(h http.Header) {
 	h.Del(XCountry)
 }
 
-// appendXFF appends client to X-Forwarded-For per common proxy behavior.
-func AppendXFF(h http.Header, client string) {
-	if client == "" {
-		return
+// ParseIP normalizes IPv4-mapped addresses and excludes IPv6 zone IDs.
+func ParseIP(raw string) netip.Addr {
+	ip, err := netip.ParseAddr(raw)
+	if err != nil || ip.Zone() != "" {
+		return netip.Addr{}
 	}
-	if prior := h.Get(XForwardedFor); prior != "" {
-		h.Set(XForwardedFor, prior+", "+client)
-	} else {
-		h.Set(XForwardedFor, client)
-	}
+	return ip.Unmap()
 }
 
-// parseSocketIP extracts the remote IP from a net/http RemoteAddr string (ip:port or [ip]:port).
-func ParseSocketIP(remoteAddr string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err == nil && host != "" {
-		return host
+// SocketIP accepts net/http RemoteAddr and bare addresses from local handlers.
+func SocketIP(raw string) netip.Addr {
+	if addr, err := netip.ParseAddrPort(raw); err == nil {
+		return addr.Addr().WithZone("").Unmap()
 	}
-	return remoteAddr
+	return ParseIP(raw)
 }
 
-// extractClientIP tries to normalize a header value that might be "ip:port" or just "ip".
-func ExtractClientIP(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
+// ForwardedIP treats a bare IPv6 token as an address. IPv6 with a port
+// must use brackets in XFF.
+func ForwardedIP(raw string) netip.Addr {
+	if ip := ParseIP(raw); ip.IsValid() {
+		return ip
 	}
-
-	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
-		return host
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || !validPort(port) {
+		return netip.Addr{}
 	}
+	return ParseIP(host)
+}
 
-	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
-		return strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]")
+// ViewerIP expects CloudFront's mandatory decimal source port. Splitting
+// at the last colon also handles IPv6 sent without brackets.
+func ViewerIP(raw string) netip.Addr {
+	i := strings.LastIndexByte(raw, ':')
+	if i <= 0 || !validPort(raw[i+1:]) {
+		return netip.Addr{}
 	}
-
-	if ip := net.ParseIP(raw); ip != nil {
-		return raw
+	host := raw[:i]
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && strings.Contains(host, ":") {
+		host = host[1 : len(host)-1]
 	}
+	return ParseIP(host)
+}
 
-	if i := strings.LastIndexByte(raw, ':'); i > 0 {
-		hostPart := raw[:i]
-		portPart := raw[i+1:]
-		if _, err := strconv.Atoi(portPart); err == nil {
-			if ip := net.ParseIP(hostPart); ip != nil {
-				return hostPart
-			}
+func validPort(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	port := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
+		port = port*10 + int(s[i]-'0')
 	}
-
-	return ""
+	return port > 0 && port <= 65535
 }

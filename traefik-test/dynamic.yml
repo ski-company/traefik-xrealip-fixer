@@ -7,9 +7,13 @@ http:
           autoRefresh: true
           refreshInterval: 30m
           directDepth: 1
-          trustedProxies: ["172.16.0.0/12"] # Isolated Docker test network only
+          trustedProxies: ["172.30.251.10/32"] # k6 only
+          # Documentation addresses used by the local k6 scenarios.
+          trustip:
+            cloudflare: ["192.0.2.10/32", "2001:db8:1::10/128"]
+            cloudfront: ["198.51.100.20/32"]
           geoLite2LicenseKey: ""
-          debug: true
+          debug: false
 
   routers:
     whoami1-router:

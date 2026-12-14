@@ -15,7 +15,7 @@ services:
       - proxy
 
   whoami1:
-    image: traefik/whoami
+    image: traefik/whoami:v1.11.0
     container_name: whoami1
     restart: unless-stopped
     expose:
@@ -27,7 +27,7 @@ services:
       - proxy
   
   whoami2:
-    image: traefik/whoami
+    image: traefik/whoami:v1.11.0
     container_name: whoami2
     restart: unless-stopped
     expose:
@@ -54,8 +54,12 @@ services:
     environment:
       - TARGET_URL=http://traefik/
     networks:
-      - proxy
+      proxy:
+        ipv4_address: 172.30.251.10
 
 networks:
   proxy:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.251.0/28

@@ -14,9 +14,12 @@ Chaque requête est marquée via `X-Realip-Fixer-Trusted` (yes/no), `X-Realip-Fi
 - Sans proxy intermédiaire, conserver `directDepth: 0`. Le socket identifie le visiteur ou le relais CDN.
 - Derrière un ALB, autoriser uniquement les proxies immédiats dans `forwardedHeaders.trustedIPs` de Traefik et dans `trustedProxies` du plugin. Chaque proxy doit ajouter son pair à droite de XFF (mode ALB `append`). Restreindre aussi l’accès réseau à ces proxies.
 - Une profondeur positive sans `trustedProxies` empêche le chargement du middleware. Pour un ALB unique, conserver `directDepth: 1` et renseigner les CIDR réellement observés avant la mise à jour. Remplacer le réseau d’exemple ci-dessous.
-- La lecture de XFF s’arrête au premier saut non autorisé ou invalide. Les en-têtes XFF multiples sont ignorés. Le relais identifié doit appartenir au CDN annoncé. `trustip` ajoute uniquement des plages CDN. Si l’adresse du visiteur est invalide, le plugin utilise le relais validé.
+- La lecture de XFF s’arrête au premier saut non autorisé ou invalide. Les en-têtes XFF multiples sont ignorés. Le relais identifié doit appartenir au CDN annoncé. `trustip` ajoute uniquement des plages CDN.
+- [Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) doit fournir l’adresse IP du visiteur sans port dans `CF-Connecting-IP`.
+- [CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) doit fournir l’IP et le port source dans `CloudFront-Viewer-Address` via la politique de requête à l’origine. En IPv6, le dernier composant est le port, avec ou sans crochets autour de l’adresse. En XFF, une IPv6 avec port exige les crochets.
+- Le plugin retire les deux en-têtes CDN avant transmission. Les applications doivent lire `X-Real-IP` et vérifier `X-Realip-Fixer-Trusted`.
 - Au démarrage, les listes CDN sont téléchargées en parallèle, même si `autoRefresh` est désactivé. Les requêtes directes continuent immédiatement. GeoLite2 ajoute `X-Country` dès que sa base est disponible.
-- Avec `startupMode: allowAll` (par défaut), tout relais IPv4 ou IPv6 peut passer pendant le premier téléchargement de sa liste, pendant 10 secondes maximum. Le plugin retire les en-têtes CDN, utilise l’adresse du relais pour X-Real-IP et XFF et indique `Trusted=no` et `Provider=unknown`. Les CIDR explicites de `trustip` restent vérifiés. Pour les sites réservés à un CDN, filtrer aussi les accès à l’origine.
+- Avec `startupMode: allowAll` (par défaut), tout relais IPv4 ou IPv6 peut passer pendant le premier téléchargement de sa liste, dans la limite de 10 secondes. Le plugin retire les en-têtes CDN, utilise l’adresse du relais pour X-Real-IP et XFF et indique `Trusted=no` et `Provider=unknown`. Les CIDR explicites de `trustip` restent vérifiés. Pour les sites réservés à un CDN, filtrer aussi les accès à l’origine.
 - Avec `startupMode: denyAll`, les requêtes CDN non vérifiables reçoivent immédiatement un HTTP 503. Le trafic direct et les relais autorisés par `trustip` restent acceptés dans les deux modes.
 - La fenêtre se ferme dès la première réussite ou erreur. Les nouvelles tentatives et les rechargements de routeur ne la rouvrent pas.
 - Avec `autoRefresh`, chaque source conserve sa dernière version valide et réessaie après échec avec un délai croissant de 5 s à 5 min, majoré de 0 à 25 %. L’intervalle normal doit être d’au moins 1 s et de moins de 90 jours. Une baisse de plus de 50 % du nombre de plages bloque le remplacement. Une liste vieille de 90 jours devient inutilisable.
@@ -44,14 +47,14 @@ http:
 ```
 
 ### Headers ajoutés / réécrits
-- `X-Real-IP` : IP client validée.
+- `X-Real-IP` : IP sélectionnée, celle du relais pendant l’ouverture provisoire.
 - `X-Forwarded-For` : IP client sélectionnée.
 - `X-Realip-Fixer-Trusted` : `yes` ou `no`.
 - `X-Realip-Fixer-Provider` : `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country` : code ISO pays MaxMind GeoLite2 Country pour l’IP client validée, quand disponible.
 
 ### Codes de réponse
-- 410 Gone si le relais ne correspond pas au CDN annoncé.
+- 410 Gone si les en-têtes CDN sont contradictoires ou dupliqués, si le relais est inconnu ou si l’adresse du visiteur fournie par un relais validé est incorrecte.
 - 503 Service Unavailable si les plages du CDN sont indisponibles ou expirées après la fenêtre applicable et qu’aucun CIDR explicite ne correspond.
 
 ## Exemple Traefik local (extrait)
@@ -73,23 +76,29 @@ http:
           autoRefresh: true
           refreshInterval: 30m
           directDepth: 1
-          trustedProxies: ["172.16.0.0/12"] # Docker only
+          trustedProxies: ["172.30.251.10/32"] # k6
           geoLite2LicenseKey: ""
           debug: false
 
   routers:
     whoami-router:
-      rule: Host(`whoami.local`)
+      rule: Host(`whoami1.local`)
       entryPoints: [web]
       service: whoami-svc
       middlewares: [xrealip-fixer]
 ```
 
-## Dev / bench local
-- `docker compose -f docker-compose-test.yml up -d` (Traefik + whoami1 + whoami2 + plugin monté).
-- k6 (profil `bench`) :  
-  `docker compose -f docker-compose-test.yml --profile bench run --rm k6`  
-  Le script exécute des stages de charge fixes (warm-up → pic 200 VUs). Env optionnelles : `TARGET_URL=http://traefik/`, `XFF="203.0.113.10, 10.0.0.1"`.
+## Tests locaux
+
+Seul k6 peut simuler un proxy sur le réseau Docker de test. Les scénarios utilisent des plages de documentation déclarées dans `dynamic.yml`. Le script vérifie les IP, le fournisseur, le nettoyage des en-têtes et les 410 attendus. Il mesure la durée HTTP complète. Seule la variable `TARGET_URL` modifie la cible.
+
+```bash
+go test -race ./...
+go test -bench=BenchmarkServe -benchmem ./internal/ipfinder
+docker compose -f docker-compose-test.yml up -d
+docker compose -f docker-compose-test.yml --profile bench run --rm k6
+docker compose -f docker-compose-test.yml down
+```
 
 ## Champs de configuration (struct `Config`)
 - `trustip` : map provider → CIDRs additionnelles.
@@ -97,8 +106,8 @@ http:
 - `autoRefresh` (bool), `refreshInterval` (durée Go).
 - `directDepth` (int), `trustedProxies` (CIDR[]) — limite et proxies autorisés pour XFF en direct et via CDN.
 - `geoLite2LicenseKey` : clé MaxMind utilisée pour télécharger GeoLite2 Country.
-- `geoLite2DownloadURL` : endpoint compatible MaxMind optionnel. Si vide, l’endpoint MaxMind par défaut est utilisé.
-- `debug` (bool).
+- `geoLite2DownloadURL` — URL HTTPS de confiance qui recevra la clé. Les redirections restent sur la même origine, sauf vers le stockage [officiel de MaxMind](https://dev.maxmind.com/geoip/updating-databases/). Limites de 128 Mio pour l’archive et la base, 160 Mio pour le flux décompressé. Le pays géographique est prioritaire, suivi du pays d’immatriculation et du pays représenté.
+- `debug` ajoute les IP du pair et du relais aux rejets journalisés pour ce middleware. Le plugin compte tous les rejets et écrit au plus une ligne toutes les 30 secondes par middleware, fournisseur et motif.
 
 ## Licence
 MIT

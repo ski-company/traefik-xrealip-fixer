@@ -3,12 +3,11 @@ package ipfinder
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
@@ -33,11 +32,11 @@ func New(ctx context.Context, next http.Handler, cfg *config.Config, name string
 		next:              next,
 		proxies:           proxies,
 		directDepth:       cfg.DirectDepth,
-		extra:             make(map[providers.Provider][]*net.IPNet),
+		extra:             make(map[providers.Provider][]netip.Prefix),
 	}
 	for key, values := range cfg.TrustIP {
 		p := providers.Provider(key)
-		if err := p.Validate(); err != nil {
+		if p != providers.Cloudflare && p != providers.Cloudfront {
 			return nil, fmt.Errorf("invalid trustip provider %q", key)
 		}
 		ranges, err := parseRanges(values)
@@ -53,8 +52,12 @@ func New(ctx context.Context, next http.Handler, cfg *config.Config, name string
 			return nil, fmt.Errorf("refreshInterval must be at least 1s and less than %s", maxAge)
 		}
 	}
-	f.geoIP = newGeoIPCache(cfg)
-	logger.EnableDebug(cfg.Debug)
+	f.geoIP, err = newGeoIPCache(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	f.rejections.Middleware = name
+	f.rejections.Debug = cfg.Debug
 	startRefresh(ctx, ttl, cfg.AutoRefresh, f.geoIP)
 	return f, nil
 }

@@ -1,11 +1,11 @@
 log:
-  level: DEBUG
+  level: INFO
 
 entryPoints:
   web:
     address: ":80"
     forwardedHeaders:
-      trustedIPs: ["172.16.0.0/12"] # Local Docker test network only
+      trustedIPs: ["172.30.251.10/32"] # k6 only
 
 api:
   dashboard: true

@@ -14,7 +14,10 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - Without an intermediate proxy, keep `directDepth: 0`. The socket identifies the visitor or CDN edge.
 - Behind an ALB, restrict both Traefik's `forwardedHeaders.trustedIPs` and the plugin's `trustedProxies` to the actual transport proxies. Each proxy must append its peer to XFF (ALB `append` mode). Restrict network access to those proxies.
 - Positive depth without `trustedProxies` prevents middleware initialization. For one ALB, keep `directDepth: 1` and configure the observed proxy CIDRs before upgrading. Replace the example network below.
-- XFF traversal stops at the first untrusted or invalid hop. Multiple XFF fields are ignored. The resulting edge must belong to the advertised CDN. Use `trustip` only for additional CDN ranges. An invalid viewer address falls back to the validated edge.
+- XFF traversal stops at the first untrusted or invalid hop. Multiple XFF fields are ignored. The resulting edge must belong to the advertised CDN. Use `trustip` only for additional CDN ranges.
+- [Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) must supply the visitor’s IP address without a port in `CF-Connecting-IP`.
+- Configure the [CloudFront origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) to send `CloudFront-Viewer-Address` with the source port. For IPv6, the last component is the port, with or without brackets around the address. In XFF, IPv6 with a port requires brackets.
+- The plugin strips both CDN headers before forwarding. Applications should read `X-Real-IP` and check `X-Realip-Fixer-Trusted`.
 - At startup, the plugin downloads CDN lists in parallel even when `autoRefresh` is disabled. Direct traffic continues immediately. GeoLite2 adds `X-Country` once its database is available.
 - With `startupMode: allowAll` (default), any IPv4 or IPv6 edge can pass for up to 10 seconds during the first download of its list. The plugin strips CDN headers, sets X-Real-IP and XFF to the edge address and reports `Trusted=no` and `Provider=unknown`. Explicit `trustip` ranges remain verified. For CDN-only sites, also restrict access at the origin.
 - With `startupMode: denyAll`, unverified CDN traffic immediately receives HTTP 503. Both modes allow direct traffic and explicit `trustip` matches.
@@ -44,14 +47,14 @@ http:
 ```
 
 ### Headers added / rewritten
-- `X-Real-IP`: validated client IP.
+- `X-Real-IP`: selected address, including the edge during provisional access.
 - `X-Forwarded-For`: selected client IP.
 - `X-Realip-Fixer-Trusted`: `yes` or `no`.
 - `X-Realip-Fixer-Provider`: `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country`: ISO country code from MaxMind GeoLite2 Country for the validated client IP, when available.
 
 ### Response codes
-- 410 Gone for an edge outside the advertised CDN.
+- 410 Gone for conflicting or duplicate CDN headers, unrecognized edges or an invalid viewer address from a verified edge.
 - 503 Service Unavailable for missing or expired CDN ranges outside the applicable startup window without a matching explicit CIDR.
 
 ## Local Traefik example (excerpt)
@@ -73,23 +76,29 @@ http:
           autoRefresh: true
           refreshInterval: 30m
           directDepth: 1
-          trustedProxies: ["172.16.0.0/12"] # Docker only
+          trustedProxies: ["172.30.251.10/32"] # k6
           geoLite2LicenseKey: ""
           debug: false
 
   routers:
     whoami-router:
-      rule: Host(`whoami.local`)
+      rule: Host(`whoami1.local`)
       entryPoints: [web]
       service: whoami-svc
       middlewares: [xrealip-fixer]
 ```
 
-## Dev / local test
-- `docker compose -f docker-compose-test.yml up -d` (Traefik + whoami1 + whoami2 + plugin source mounted).
-- k6 benchmark (profile `bench`):  
-  `docker compose -f docker-compose-test.yml --profile bench run --rm k6`  
-  The script runs fixed load stages (warm-up → 200 VUs peak). Optional env overrides: `TARGET_URL=http://traefik/`, `XFF="203.0.113.10, 10.0.0.1"`.
+## Local tests
+
+Only k6 can simulate a proxy on the test Docker network. Scenarios use documentation ranges declared in `dynamic.yml`. The script checks client IPs, providers, header cleanup and expected 410 responses. It measures end-to-end HTTP duration. Only `TARGET_URL` overrides the target.
+
+```bash
+go test -race ./...
+go test -bench=BenchmarkServe -benchmem ./internal/ipfinder
+docker compose -f docker-compose-test.yml up -d
+docker compose -f docker-compose-test.yml --profile bench run --rm k6
+docker compose -f docker-compose-test.yml down
+```
 
 ## Config fields (struct `Config`)
 - `trustip`: map provider → extra CIDRs.
@@ -97,8 +106,8 @@ http:
 - `autoRefresh` (bool), `refreshInterval` (Go duration).
 - `directDepth` (int), `trustedProxies` (CIDR[]) — XFF hop limit and allowed proxies for direct and CDN traffic.
 - `geoLite2LicenseKey`: MaxMind license key used to download GeoLite2 Country.
-- `geoLite2DownloadURL`: optional MaxMind-compatible endpoint override. If empty, MaxMind's default endpoint is used.
-- `debug` (bool).
+- `geoLite2DownloadURL` — trusted HTTPS endpoint that receives the license key. Redirects stay on the same origin except for [MaxMind storage](https://dev.maxmind.com/geoip/updating-databases/). The archive and database are each limited to 128 MiB and the decompressed stream to 160 MiB. Country selection prefers geographic country, then registered country, then represented country.
+- `debug` includes peer and edge IPs in sampled rejection logs for this middleware. All rejections are counted, with at most one log entry every 30 seconds per middleware, provider and reason.
 
 ## Licence
 MIT

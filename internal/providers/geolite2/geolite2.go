@@ -17,9 +17,46 @@ const (
 	CountryEditionID   = "GeoLite2-Country"
 	DefaultDownloadURL = "https://download.maxmind.com/app/geoip_download"
 	maxDatabaseBytes   = 128 << 20
+	maxArchiveBytes    = 128 << 20
+	maxExpandedBytes   = 160 << 20
+	// https://dev.maxmind.com/geoip/updating-databases/
+	maxMindStorage = "mm-prod-geoip-databases.a2649acb697e2c09b632799562c076f2.r2.cloudflarestorage.com"
 )
 
-var httpClient = &http.Client{Timeout: 2 * time.Minute}
+var httpClient = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: checkRedirect}
+
+func validEndpoint(u *url.URL) bool {
+	return u != nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+}
+
+func ValidateEndpoint(endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || !validEndpoint(u) {
+		return errors.New("geoLite2DownloadURL must be HTTPS without credentials or fragment")
+	}
+	return nil
+}
+
+// Allow same-origin redirects and MaxMind's signed storage URL only.
+// The original URL contains the license key and must never be a Referer.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	req.Header.Del("Referer")
+	if len(via) == 0 || len(via) > 4 || !validEndpoint(req.URL) {
+		return errors.New("invalid GeoLite2 redirect")
+	}
+	from := via[len(via)-1].URL.Host
+	to := req.URL.Host
+	if strings.EqualFold(from, to) {
+		return nil
+	}
+	if strings.EqualFold(from, "download.maxmind.com") && strings.EqualFold(to, maxMindStorage) && !req.URL.Query().Has("license_key") {
+		return nil
+	}
+	return errors.New("unexpected GeoLite2 redirect destination")
+}
 
 // Config contains the MaxMind download settings.
 type Config struct {
@@ -46,26 +83,39 @@ func DownloadCountryDatabase(cfg Config) ([]byte, error) {
 
 	resp, err := httpClient.Get(downloadURL)
 	if err != nil {
-		return nil, fmt.Errorf("download GeoLite2 Country: %w", sanitizedDownloadError(err))
+		return nil, errors.New("GeoLite2 download failed")
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("download GeoLite2 Country: unexpected status %s", resp.Status)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download GeoLite2 Country: unexpected status %d", resp.StatusCode)
 	}
 
-	return ExtractCountryDatabase(resp.Body)
+	if resp.ContentLength > maxArchiveBytes {
+		return nil, errors.New("GeoLite2 archive too large")
+	}
+	data, err := ExtractCountryDatabase(resp.Body)
+	if err != nil {
+		return nil, errors.New("invalid or oversized GeoLite2 archive")
+	}
+	return data, nil
 }
 
 // ExtractCountryDatabase returns the first MMDB file found in a MaxMind tar.gz archive.
 func ExtractCountryDatabase(r io.Reader) ([]byte, error) {
-	gz, err := gzip.NewReader(r)
+	return extractArchive(r, maxArchiveBytes, maxExpandedBytes)
+}
+
+func extractArchive(r io.Reader, compressedLimit, expandedLimit int64) ([]byte, error) {
+	compressed := &io.LimitedReader{R: r, N: compressedLimit + 1}
+	gz, err := gzip.NewReader(compressed)
 	if err != nil {
 		return nil, fmt.Errorf("open GeoLite2 archive: %w", err)
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	expanded := &io.LimitedReader{R: gz, N: expandedLimit + 1}
+	tr := tar.NewReader(expanded)
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -81,15 +131,16 @@ func ExtractCountryDatabase(r io.Reader) ([]byte, error) {
 			continue
 		}
 
-		data, err := io.ReadAll(io.LimitReader(tr, maxDatabaseBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("read GeoLite2 database: %w", err)
+		if header.Size <= 0 || header.Size > maxDatabaseBytes || header.Size >= expanded.N {
+			return nil, errors.New("invalid GeoLite2 database size")
 		}
-		if len(data) > maxDatabaseBytes {
-			return nil, fmt.Errorf("GeoLite2 database exceeds %d bytes", maxDatabaseBytes)
+		data := make([]byte, int(header.Size))
+		if _, err := io.ReadFull(tr, data); err != nil {
+			return nil, errors.New("truncated GeoLite2 database")
 		}
-		if len(data) == 0 {
-			return nil, errors.New("GeoLite2 database is empty")
+		// Check gzip integrity and the total size, including unrelated TAR entries.
+		if _, err := io.Copy(io.Discard, expanded); err != nil || expanded.N == 0 || compressed.N == 0 {
+			return nil, errors.New("invalid or oversized GeoLite2 archive")
 		}
 		return data, nil
 	}
@@ -99,8 +150,8 @@ func ExtractCountryDatabase(r io.Reader) ([]byte, error) {
 
 func countryDownloadURL(endpoint string, licenseKey string) (string, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil {
-		return "", fmt.Errorf("parse GeoLite2 download URL: %w", err)
+	if err != nil || !validEndpoint(u) {
+		return "", errors.New("invalid GeoLite2 HTTPS endpoint")
 	}
 
 	q := u.Query()
@@ -110,30 +161,4 @@ func countryDownloadURL(endpoint string, licenseKey string) (string, error) {
 	u.RawQuery = q.Encode()
 
 	return u.String(), nil
-}
-
-func sanitizedDownloadError(err error) error {
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		return err
-	}
-
-	clone := *urlErr
-	clone.URL = redactLicenseKey(clone.URL)
-	return &clone
-}
-
-func redactLicenseKey(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "<redacted>"
-	}
-
-	q := u.Query()
-	if q.Has("license_key") {
-		q.Set("license_key", "redacted")
-		u.RawQuery = q.Encode()
-	}
-
-	return u.String()
 }
