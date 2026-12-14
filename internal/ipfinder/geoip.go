@@ -4,170 +4,66 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/mmdb"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/geolite2"
 )
 
-type geoIPSettings struct {
-	licenseKey  string
-	downloadURL string
-}
-
 type geoIPCache struct {
-	mu          sync.RWMutex
-	refreshMu   sync.Mutex
-	reader      *mmdb.Reader
-	lastRefresh time.Time
-	desired     geoIPSettings
-	loaded      geoIPSettings
+	mu       sync.RWMutex
+	reader   *mmdb.Reader
+	settings geolite2.Config
+	refresh  refreshJob
 }
 
-const defaultGeoTTL = 12 * time.Hour
+// Share the common configuration without keeping obsolete keys forever.
+// Existing handlers keep their own cache when settings change.
+var geoMu sync.Mutex
+var currentGeo *geoIPCache
 
-var globalGeoIPCache geoIPCache
-
-func newGeoIPSettings(cfg *config.Config) geoIPSettings {
-	return geoIPSettings{
-		licenseKey:  strings.TrimSpace(cfg.GeoLite2LicenseKey),
-		downloadURL: strings.TrimSpace(cfg.GeoLite2DownloadURL),
+func newGeoIPCache(cfg *config.Config) *geoIPCache {
+	settings := geolite2.Config{LicenseKey: strings.TrimSpace(cfg.GeoLite2LicenseKey), DownloadURL: strings.TrimSpace(cfg.GeoLite2DownloadURL)}
+	if settings.LicenseKey == "" {
+		return nil
 	}
-}
-
-func (settings geoIPSettings) enabled() bool {
-	return settings.licenseKey != ""
-}
-
-func (settings geoIPSettings) providerConfig() geolite2.Config {
-	return geolite2.Config{
-		LicenseKey:  settings.licenseKey,
-		DownloadURL: settings.downloadURL,
+	geoMu.Lock()
+	defer geoMu.Unlock()
+	if currentGeo == nil || currentGeo.settings != settings {
+		currentGeo = &geoIPCache{settings: settings}
 	}
+	return currentGeo
 }
 
-func setGlobalGeoIPSettings(settings geoIPSettings) {
-	if !settings.enabled() {
-		return
-	}
-	globalGeoIPCache.mu.Lock()
-	globalGeoIPCache.desired = settings
-	globalGeoIPCache.mu.Unlock()
-}
-
-func getGlobalGeoIPSettings() geoIPSettings {
-	globalGeoIPCache.mu.RLock()
-	defer globalGeoIPCache.mu.RUnlock()
-	return globalGeoIPCache.desired
-}
-
-func (ipFinder *Ipfinder) refreshGeoIPCountry() (bool, error) {
-	return getGeoIPBase(ipFinder.geoIP, ipFinder.refreshTTL)
-}
-
-func getGeoIPBase(settings geoIPSettings, ttl time.Duration) (bool, error) {
-	if !settings.enabled() {
-		return false, nil
-	}
-	if ttl <= 0 {
-		ttl = defaultGeoTTL
-	}
-
-	setGlobalGeoIPSettings(settings)
-
-	now := time.Now()
-	globalGeoIPCache.mu.RLock()
-	fresh := globalGeoIPCache.reader != nil &&
-		globalGeoIPCache.loaded == settings &&
-		now.Sub(globalGeoIPCache.lastRefresh) < ttl
-	globalGeoIPCache.mu.RUnlock()
-	if fresh {
-		return false, nil
-	}
-
-	return refreshGeoIPBaseWithSettings(settings, ttl)
-}
-
-func forceRefreshGeoIPBase() {
-	settings := getGlobalGeoIPSettings()
-	if !settings.enabled() {
-		return
-	}
-
-	refreshed, err := refreshGeoIPBaseWithSettings(settings, getGlobalInterval())
+func (g *geoIPCache) load() error {
+	data, err := geolite2.DownloadCountryDatabase(g.settings)
 	if err != nil {
-		logger.LogWarn("GeoLite2 Country database refresh failed", "error", err.Error())
-	} else if refreshed {
-		logger.LogInfo("GeoLite2 Country database refreshed")
+		return err
 	}
-}
-
-func refreshGeoIPBaseWithSettings(settings geoIPSettings, ttl time.Duration) (bool, error) {
-	if !settings.enabled() {
-		return false, nil
-	}
-	if ttl <= 0 {
-		ttl = defaultGeoTTL
-	}
-
-	globalGeoIPCache.refreshMu.Lock()
-	defer globalGeoIPCache.refreshMu.Unlock()
-
-	now := time.Now()
-	globalGeoIPCache.mu.RLock()
-	fresh := globalGeoIPCache.reader != nil &&
-		globalGeoIPCache.loaded == settings &&
-		now.Sub(globalGeoIPCache.lastRefresh) < ttl
-	globalGeoIPCache.mu.RUnlock()
-	if fresh {
-		return false, nil
-	}
-
-	data, err := geolite2.DownloadCountryDatabase(settings.providerConfig())
-	if err != nil {
-		return false, err
-	}
-
 	reader, err := mmdb.Open(data)
 	if err != nil {
-		return false, err
+		return err
 	}
-
-	globalGeoIPCache.mu.Lock()
-	oldReader := globalGeoIPCache.reader
-	globalGeoIPCache.reader = reader
-	globalGeoIPCache.lastRefresh = time.Now()
-	globalGeoIPCache.loaded = settings
-	if oldReader != nil {
-		_ = oldReader.Close()
-	}
-	globalGeoIPCache.mu.Unlock()
-
-	return true, nil
+	g.mu.Lock()
+	g.reader = reader
+	g.mu.Unlock()
+	return nil
 }
 
-func lookupCountryCode(clientIP string) string {
-	globalGeoIPCache.mu.RLock()
-	reader := globalGeoIPCache.reader
+func (f *Ipfinder) lookupCountryCode(clientIP string) string {
+	g := f.geoIP
+	if g == nil {
+		return ""
+	}
+	g.mu.RLock()
+	reader := g.reader
+	g.mu.RUnlock()
 	if reader == nil {
-		globalGeoIPCache.mu.RUnlock()
 		return ""
 	}
-
 	ip := net.ParseIP(clientIP)
-	if ip == nil || !isGeoIPLookupAddr(ip) {
-		globalGeoIPCache.mu.RUnlock()
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return ""
 	}
-
-	code := reader.LookupCountryCode(ip)
-	globalGeoIPCache.mu.RUnlock()
-
-	return strings.ToUpper(strings.TrimSpace(code))
-}
-
-func isGeoIPLookupAddr(ip net.IP) bool {
-	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && ip.IsGlobalUnicast()
+	return strings.ToUpper(strings.TrimSpace(reader.LookupCountryCode(ip)))
 }

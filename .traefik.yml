@@ -3,13 +3,15 @@ type: middleware
 import: github.com/ski-company/traefik-xrealip-fixer
 iconPath: https://raw.githubusercontent.com/ski-company/traefik-xrealip-fixer/master/.assets/traefik-xrealip-fixer-logo-short-transparent.png
 summary: |
-  Traefik XRealIP Fixer detects Cloudflare/CloudFront, validates the socket IP against their CIDRs,
-  or follows a "direct" path with X-Forwarded-For (reverse scan, configurable depth).
+  Traefik XRealIP Fixer detects Cloudflare/CloudFront, validates CDN edges against their CIDRs,
+  and reads X-Forwarded-For only through configured trusted proxies.
   It rewrites X-Real-IP and tags the request (trusted/provider) for downstream services.
 testData:
+  startupMode: allowAll
   autoRefresh: true
   refreshInterval: 30m
   directDepth: 1
+  trustedProxies: ["192.0.2.0/24"]
   trustip:
     cloudflare:
       - 203.0.113.0/24

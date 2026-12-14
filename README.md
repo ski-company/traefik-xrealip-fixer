@@ -10,10 +10,16 @@ Traefik middleware that rebuilds a trustworthy client IP by inspecting:
 Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fixer-Provider` (`cloudflare`/`cloudfront`/`direct`/`unknown`), and `X-Country` when GeoLite2 Country can resolve the validated IP. `X-Real-IP` / `X-Forwarded-For` are rewritten for downstream services.
 
 ## How it works
-- No provider header (CF/CFN) → “direct” path: use socket IP or walk XFF up to `directDepth`.
-- Provider header present → validate the *edge IP* from the XFF tail (up to `directDepth`) against Cloudflare/CloudFront CIDRs (periodically refreshed); fallback to socket IP only if no valid XFF hop; otherwise 410 Gone.
-- Extract client IP from the provider header, fall back to socket IP if invalid, then rewrite XFF / X-Real-IP.
-- When a MaxMind license key is configured, download GeoLite2 Country at startup, refresh it periodically when `autoRefresh` is enabled, and set `X-Country` to the validated IP country ISO code when available.
+
+- Without an intermediate proxy, keep `directDepth: 0`. The socket identifies the visitor or CDN edge.
+- Behind an ALB, restrict both Traefik's `forwardedHeaders.trustedIPs` and the plugin's `trustedProxies` to the actual transport proxies. Each proxy must append its peer to XFF (ALB `append` mode). Restrict network access to those proxies.
+- Positive depth without `trustedProxies` prevents middleware initialization. For one ALB, keep `directDepth: 1` and configure the observed proxy CIDRs before upgrading. Replace the example network below.
+- XFF traversal stops at the first untrusted or invalid hop. Multiple XFF fields are ignored. The resulting edge must belong to the advertised CDN. Use `trustip` only for additional CDN ranges. An invalid viewer address falls back to the validated edge.
+- At startup, the plugin downloads CDN lists in parallel even when `autoRefresh` is disabled. Direct traffic continues immediately. GeoLite2 adds `X-Country` once its database is available.
+- With `startupMode: allowAll` (default), any IPv4 or IPv6 edge can pass for up to 10 seconds during the first download of its list. The plugin strips CDN headers, sets X-Real-IP and XFF to the edge address and reports `Trusted=no` and `Provider=unknown`. Explicit `trustip` ranges remain verified. For CDN-only sites, also restrict access at the origin.
+- With `startupMode: denyAll`, unverified CDN traffic immediately receives HTTP 503. Both modes allow direct traffic and explicit `trustip` matches.
+- The window closes on the first success or failure. Retries and router reloads never reopen it.
+- With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Updates dropping more than 50% of the ranges are rejected. Lists expire after 90 days.
 
 ## Plugin configuration (dynamic.yml)
 ```yaml
@@ -22,9 +28,11 @@ http:
     xrealip-fixer:
       plugin:
         xrealip-fixer:
+          startupMode: allowAll
           autoRefresh: true            # periodic refresh of CF/CFN CIDRs and GeoLite2 Country
           refreshInterval: 30m         # Go duration, e.g. "12h", "30m"
-          directDepth: 1               # how many XFF hops to walk in direct mode
+          directDepth: 1
+          trustedProxies: ["192.0.2.0/24"]
           geoLite2LicenseKey: ""       # optional: MaxMind license key
           geoLite2DownloadURL: ""      # optional: MaxMind-compatible download endpoint override
           trustip:                     # optional: extra CIDRs to trust per provider
@@ -37,13 +45,14 @@ http:
 
 ### Headers added / rewritten
 - `X-Real-IP`: validated client IP.
-- `X-Forwarded-For`: append validated client IP.
+- `X-Forwarded-For`: selected client IP.
 - `X-Realip-Fixer-Trusted`: `yes` or `no`.
 - `X-Realip-Fixer-Provider`: `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country`: ISO country code from MaxMind GeoLite2 Country for the validated client IP, when available.
 
 ### Response codes
-- Provider header present but socket IP not allowed → `410 Gone` + provider headers stripped.
+- 410 Gone for an edge outside the advertised CDN.
+- 503 Service Unavailable for missing or expired CDN ranges outside the applicable startup window without a matching explicit CIDR.
 
 ## Local Traefik example (excerpt)
 Static (`traefik-test/traefik.yml`) to enable local plugin:
@@ -60,9 +69,11 @@ http:
     xrealip-fixer:
       plugin:
         xrealip-fixer:
+          startupMode: allowAll
           autoRefresh: true
           refreshInterval: 30m
           directDepth: 1
+          trustedProxies: ["172.16.0.0/12"] # Docker only
           geoLite2LicenseKey: ""
           debug: false
 
@@ -82,8 +93,9 @@ http:
 
 ## Config fields (struct `Config`)
 - `trustip`: map provider → extra CIDRs.
+- `startupMode` (string) — `allowAll` / `denyAll`.
 - `autoRefresh` (bool), `refreshInterval` (Go duration).
-- `directDepth` (int): XFF depth for direct path.
+- `directDepth` (int), `trustedProxies` (CIDR[]) — XFF hop limit and allowed proxies for direct and CDN traffic.
 - `geoLite2LicenseKey`: MaxMind license key used to download GeoLite2 Country.
 - `geoLite2DownloadURL`: optional MaxMind-compatible endpoint override. If empty, MaxMind's default endpoint is used.
 - `debug` (bool).

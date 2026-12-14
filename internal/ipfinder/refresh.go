@@ -2,97 +2,134 @@ package ipfinder
 
 import (
 	"context"
-	"fmt"
-	"net"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudflare"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudfront"
 )
 
-// refreshProvidersIPSLoop periodically refreshes the allowlists until ctx is done.
-func (ipFinder *Ipfinder) refreshProvidersIPSLoop(ctx context.Context, interval time.Duration) {
-	jitter := time.Duration(int64(time.Second) * (int64(time.Now().UnixNano()) % 7))
-	t := time.NewTimer(interval + jitter)
-	defer t.Stop()
+// Only background workers share this lock. Requests read the published data
+// under a separate lock and never wait for a download.
+type refreshJob struct {
+	scheduleMu  sync.Mutex
+	users       map[time.Duration]int
+	wake        chan struct{}
+	mu          sync.Mutex
+	lastSuccess time.Time
+	retryAt     time.Time
+	backoff     time.Duration
+}
 
+func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) time.Duration {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if delay := time.Until(j.retryAt); delay > 0 {
+		return delay
+	}
+	if delay := time.Until(j.lastSuccess.Add(ttl)); delay > 0 {
+		return delay
+	}
+	if err := load(); err != nil {
+		j.backoff *= 2
+		if j.backoff == 0 {
+			j.backoff = 5 * time.Second
+		}
+		if j.backoff > 5*time.Minute {
+			j.backoff = 5 * time.Minute
+		}
+		delay := j.backoff + time.Duration(time.Now().UnixNano()%int64(j.backoff/4))
+		j.retryAt = time.Now().Add(delay)
+		logger.LogWarn("refresh failed, retaining last valid data", "source", name, "retry", delay.String(), "error", err.Error())
+		return delay
+	}
+	j.backoff = 0
+	j.retryAt = time.Time{}
+	j.lastSuccess = time.Now()
+	logger.LogInfo("refresh complete", "source", name)
+	return ttl
+}
+
+// One periodic worker per source, regardless of the number of routers.
+// Subscription changes never acquire the download lock.
+func (j *refreshJob) start(ctx context.Context, name string, ttl time.Duration, auto bool, load func() error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if !auto {
+		go j.attempt(name, ttl, load)
+		return
+	}
+	j.scheduleMu.Lock()
+	if j.users == nil {
+		j.users = make(map[time.Duration]int)
+	}
+	j.users[ttl]++
+	if j.wake == nil {
+		j.wake = make(chan struct{}, 1)
+		go j.loop(name, load)
+	} else {
+		j.notify()
+	}
+	j.scheduleMu.Unlock()
+	context.AfterFunc(ctx, func() {
+		j.scheduleMu.Lock()
+		j.users[ttl]--
+		if j.users[ttl] == 0 {
+			delete(j.users, ttl)
+		}
+		j.notify()
+		j.scheduleMu.Unlock()
+	})
+}
+
+// Called with scheduleMu held. One pending wake-up covers all changes.
+func (j *refreshJob) notify() {
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (j *refreshJob) loop(name string, load func() error) {
 	for {
-		select {
-		case <-ctx.Done():
+		j.scheduleMu.Lock()
+		var ttl time.Duration
+		for interval := range j.users {
+			if ttl == 0 || interval < ttl {
+				ttl = interval
+			}
+		}
+		if ttl == 0 {
+			j.wake = nil
+			j.scheduleMu.Unlock()
 			return
-		case <-t.C:
-			refreshed, err := ipFinder.refreshProvidersIPS()
-			if err != nil {
-				logger.LogWarn("periodic providers IPS refresh failed", "error", err.Error())
-			} else if refreshed {
-				cfCIDRsQty, cfnCIDRsQty := ipFinder.cidrCounts()
-				logger.LogInfo("providers IPS refreshed", "cloudflare", fmt.Sprintf("%d", cfCIDRsQty), "cloudfront", fmt.Sprintf("%d", cfnCIDRsQty))
-			}
-			t.Reset(interval)
+		}
+		wake := j.wake
+		j.scheduleMu.Unlock()
+		timer := time.NewTimer(j.attempt(name, ttl, load))
+		select {
+		case <-wake:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
 
-// refreshProvidersIPS fetches defaults + merges user-supplied CIDRs, then swaps atomically.
-func (ipFinder *Ipfinder) refreshProvidersIPS() (bool, error) {
-	// Always fetch both providers; selection is enforced later per request.
-	cfCIDRs, cfnCIDRs, refreshed := getProviderBase(ipFinder.refreshTTL)
-
-	if list, ok := ipFinder.userTrust[providers.Cloudflare.String()]; ok {
-		cfCIDRs = append(cfCIDRs, list...)
+func (c *rangeCache) run(ctx context.Context, name string, ttl time.Duration, auto bool, fetch func() ([]string, error)) {
+	if ctx.Err() != nil {
+		return
 	}
-	if list, ok := ipFinder.userTrust[providers.Cloudfront.String()]; ok {
-		cfnCIDRs = append(cfnCIDRs, list...)
-	}
-
-	newMap := make(map[providers.Provider][]*net.IPNet)
-	add := func(p providers.Provider, cidrs []string) {
-		for _, v := range cidrs {
-			c := strings.TrimSpace(v)
-			if c == "" {
-				continue
-			}
-			_, n, err := net.ParseCIDR(c)
-			if err != nil {
-				continue
-			}
-			newMap[p] = append(newMap[p], n)
-		}
-	}
-
-	if len(cfCIDRs) > 0 {
-		add(providers.Cloudflare, cfCIDRs)
-	}
-	if len(cfnCIDRs) > 0 {
-		add(providers.Cloudfront, cfnCIDRs)
-	}
-
-	ipFinder.mu.Lock()
-	ipFinder.TrustIP = newMap
-	ipFinder.cfCIDRsQty = len(newMap[providers.Cloudflare])
-	ipFinder.cfnCIDRsQty = len(newMap[providers.Cloudfront])
-	ipFinder.mu.Unlock()
-
-	return refreshed, nil
+	c.beginInitialLoad()
+	c.refresh.start(ctx, name, ttl, auto, func() error { return c.load(fetch) })
 }
 
-// helper: membership check with lock
-func (ipFinder *Ipfinder) contains(provider providers.Provider, ip net.IP) bool {
-	ipFinder.mu.RLock()
-	nets := ipFinder.TrustIP[provider]
-	ipFinder.mu.RUnlock()
-	for _, n := range nets {
-		if n.Contains(ip) {
-			return true
-		}
+func startRefresh(ctx context.Context, ttl time.Duration, auto bool, geo *geoIPCache) {
+	cf4.run(ctx, "cloudflare-v4", ttl, auto, func() ([]string, error) { return cloudflare.Fetch("v4") })
+	cf6.run(ctx, "cloudflare-v6", ttl, auto, func() ([]string, error) { return cloudflare.Fetch("v6") })
+	cfn.run(ctx, "cloudfront", ttl, auto, cloudfront.Fetch)
+	if geo != nil {
+		geo.refresh.start(ctx, "GeoLite2", ttl, auto, geo.load)
 	}
-	return false
-}
-
-// cidrCounts returns the last refresh counts (thread-safe).
-func (ipFinder *Ipfinder) cidrCounts() (cfCIDRsQty, cfnCIDRsQty int) {
-	ipFinder.mu.RLock()
-	defer ipFinder.mu.RUnlock()
-	return ipFinder.cfCIDRsQty, ipFinder.cfnCIDRsQty
 }

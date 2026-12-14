@@ -34,3 +34,5 @@ go.work.sum
 .cache/
 .codex
 CLAUDE.md
+/AGENTS.md
+/AUDIT.md

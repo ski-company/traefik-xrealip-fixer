@@ -34,7 +34,7 @@ const (
 // readCtrl reads the type code and low 5 bits from the control byte at offset,
 // handling the extended-type second byte. Returns typeCode, low5, next offset.
 func readCtrl(data []byte, offset int) (typeCode int, low5 byte, next int, err error) {
-	if offset >= len(data) {
+	if offset < 0 || offset >= len(data) {
 		return 0, 0, offset, fmt.Errorf("mmdb: read past end at offset %d", offset)
 	}
 	ctrl := data[offset]
@@ -57,7 +57,7 @@ func readSize(data []byte, low5 byte, offset int) (size int, next int, err error
 		return int(low5), offset, nil
 	}
 	if low5 == 29 {
-		if offset >= len(data) {
+		if offset < 0 || offset >= len(data) {
 			return 0, offset, errors.New("mmdb: truncated size (29)")
 		}
 		return 29 + int(data[offset]), offset + 1, nil
@@ -84,7 +84,7 @@ func ptrTarget(data []byte, low5 byte, offset int) (target int, next int, err er
 	ptrBase := int(low5 & 0x7)
 	switch ptrSize {
 	case 0:
-		if offset >= len(data) {
+		if offset < 0 || offset >= len(data) {
 			return 0, offset, errors.New("mmdb: truncated pointer (0)")
 		}
 		return (ptrBase << 8) | int(data[offset]), offset + 1, nil
@@ -112,6 +112,10 @@ func ptrTarget(data []byte, low5 byte, offset int) (target int, next int, err er
 // skipValue advances offset past a single encoded value without decoding it.
 // Pointers are skipped by advancing past their bytes only (not followed).
 func skipValue(data []byte, offset int, depth int) (int, error) {
+	// Limit the bytes walked through inline collections in a single skip.
+	if offset >= 0 && len(data)-offset > 65536 {
+		data = data[:offset+65536]
+	}
 	if depth > maxMMDBDepth {
 		return offset, errors.New("mmdb: skip depth limit exceeded")
 	}
@@ -121,11 +125,17 @@ func skipValue(data []byte, offset int, depth int) (int, error) {
 	}
 	if typeCode == mmdbTypePointer {
 		ptrSize := int((low5 >> 3) & 0x3)
+		if offset+ptrSize+1 > len(data) {
+			return offset, errors.New("mmdb: truncated pointer")
+		}
 		return offset + ptrSize + 1, nil
 	}
 	size, offset, err := readSize(data, low5, offset)
 	if err != nil {
 		return offset, err
+	}
+	if size > len(data)-offset && typeCode != mmdbTypeBool {
+		return offset, errors.New("mmdb: truncated value")
 	}
 	switch typeCode {
 	case mmdbTypeString, mmdbTypeBytes:
@@ -133,8 +143,14 @@ func skipValue(data []byte, offset int, depth int) (int, error) {
 	case mmdbTypeUint16, mmdbTypeUint32, mmdbTypeInt32, mmdbTypeUint64, mmdbTypeUint128:
 		return offset + size, nil
 	case mmdbTypeDouble:
+		if size != 8 {
+			return offset, errors.New("mmdb: invalid double")
+		}
 		return offset + 8, nil
 	case mmdbTypeFloat:
+		if size != 4 {
+			return offset, errors.New("mmdb: invalid float")
+		}
 		return offset + 4, nil
 	case mmdbTypeBool, mmdbTypeEnd, mmdbTypeCache:
 		return offset, nil
@@ -166,7 +182,7 @@ func skipValue(data []byte, offset int, depth int) (int, error) {
 // readString decodes the string at data[offset], following pointers into section.
 // Returns the string and the offset after the value/pointer bytes in data.
 func readString(data []byte, offset int, section []byte, depth int) (string, int, error) {
-	if depth > maxMMDBDepth {
+	if depth > 1 {
 		return "", offset, errors.New("mmdb: readString depth limit exceeded")
 	}
 	typeCode, low5, offset, err := readCtrl(data, offset)
@@ -192,7 +208,7 @@ func readString(data []byte, offset int, section []byte, depth int) (string, int
 		return "", offset, err
 	}
 	end := offset + size
-	if end > len(data) {
+	if size > 4096 || end > len(data) {
 		return "", offset, errors.New("mmdb: string payload out of bounds")
 	}
 	return string(data[offset:end]), end, nil
@@ -200,7 +216,7 @@ func readString(data []byte, offset int, section []byte, depth int) (string, int
 
 // readUint32 decodes the uint value at data[offset], following pointers into section.
 func readUint32(data []byte, offset int, section []byte, depth int) (uint32, int, error) {
-	if depth > maxMMDBDepth {
+	if depth > 1 {
 		return 0, offset, errors.New("mmdb: readUint32 depth limit exceeded")
 	}
 	typeCode, low5, offset, err := readCtrl(data, offset)

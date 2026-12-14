@@ -1,105 +1,139 @@
 package ipfinder
 
 import (
+	"fmt"
+	"net"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudflare"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudfront"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
-type providerCache struct {
-	mu          sync.RWMutex
-	cfCIDRs     []string
-	cfnCIDRs    []string
-	lastRefresh time.Time
+const maxAge = 90 * 24 * time.Hour
+
+type rangeCache struct {
+	mu        sync.RWMutex
+	ranges    []*net.IPNet
+	updated   time.Time
+	refresh   refreshJob
+	started   bool
+	openUntil time.Time
 }
 
-var globalProviderCache providerCache
-var globalRefreshOnce sync.Once
-var globalIntervalMu sync.RWMutex
-var globalInterval = 12 * time.Hour
+var cf4, cf6, cfn rangeCache
 
-func setGlobalInterval(interval time.Duration) {
-	if interval <= 0 {
-		return
+// A router reload or a retry must never reopen the initial window.
+func (c *rangeCache) beginInitialLoad() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.started {
+		c.started = true
+		c.openUntil = time.Now().Add(10 * time.Second)
 	}
-	globalIntervalMu.Lock()
-	if interval < globalInterval {
-		globalInterval = interval
+}
+
+func (c *rangeCache) load(fetch func() ([]string, error)) error {
+	values, err := fetch()
+	if err == nil {
+		err = c.publish(values, time.Now())
 	}
-	globalIntervalMu.Unlock()
+	if err != nil {
+		c.mu.Lock()
+		c.openUntil = time.Time{}
+		c.mu.Unlock()
+	}
+	return err
 }
 
-func getGlobalInterval() time.Duration {
-	globalIntervalMu.RLock()
-	defer globalIntervalMu.RUnlock()
-	return globalInterval
-}
-
-func startGlobalRefresh(interval time.Duration, geoIP geoIPSettings) {
-	setGlobalInterval(interval)
-	setGlobalGeoIPSettings(geoIP)
-	globalRefreshOnce.Do(func() {
-		go refreshProvidersLoop()
-	})
-}
-
-func refreshProvidersLoop() {
-	jitter := time.Duration(int64(time.Second) * (int64(time.Now().UnixNano()) % 7))
-	t := time.NewTimer(getGlobalInterval() + jitter)
-	defer t.Stop()
-
-	for {
-		<-t.C
-		if _, _, refreshed := getProviderBase(getGlobalInterval()); refreshed {
-			logger.LogInfo("providers IPS cache refreshed")
+func parseRanges(values []string) ([]*net.IPNet, error) {
+	ranges := make([]*net.IPNet, 0, len(values))
+	for _, value := range values {
+		ip, n, err := net.ParseCIDR(strings.TrimSpace(value))
+		if err != nil || !ip.Equal(n.IP) {
+			return nil, fmt.Errorf("invalid network %q", value)
 		}
-		forceRefreshGeoIPBase()
-		interval := getGlobalInterval()
-		t.Reset(interval)
+		ones, bits := n.Mask.Size()
+		if ones == 0 || (bits == 128 && ip.To4() != nil) {
+			return nil, fmt.Errorf("unrestricted network %q", value)
+		}
+		ranges = append(ranges, n)
 	}
+	return ranges, nil
 }
 
-func getProviderBase(ttl time.Duration) (cfCIDRs []string, cfnCIDRs []string, refreshed bool) {
-	if ttl <= 0 {
-		ttl = 12 * time.Hour
+// Parse and validate the entire response before replacing the active list.
+func (c *rangeCache) publish(values []string, now time.Time) error {
+	ranges, err := parseRanges(values)
+	if err != nil {
+		return err
 	}
-
-	now := time.Now()
-	globalProviderCache.mu.RLock()
-	fresh := !globalProviderCache.lastRefresh.IsZero() &&
-		now.Sub(globalProviderCache.lastRefresh) < ttl
-	if fresh {
-		cfCIDRs = append([]string(nil), globalProviderCache.cfCIDRs...)
-		cfnCIDRs = append([]string(nil), globalProviderCache.cfnCIDRs...)
-		globalProviderCache.mu.RUnlock()
-		return cfCIDRs, cfnCIDRs, false
+	if len(ranges) == 0 {
+		return fmt.Errorf("empty CDN list")
 	}
-	globalProviderCache.mu.RUnlock()
-
-	globalProviderCache.mu.Lock()
-	defer globalProviderCache.mu.Unlock()
-	now = time.Now()
-	fresh = !globalProviderCache.lastRefresh.IsZero() &&
-		now.Sub(globalProviderCache.lastRefresh) < ttl
-	if !fresh {
-		newCF := cloudflare.TrustedIPS()
-		newCFN := cloudfront.TrustedIPS()
-		if len(newCF) > 0 {
-			globalProviderCache.cfCIDRs = newCF
+	for _, network := range ranges {
+		if !network.IP.IsGlobalUnicast() || network.IP.IsPrivate() {
+			return fmt.Errorf("non-public CDN network %s", network)
 		}
-		if len(newCFN) > 0 {
-			globalProviderCache.cfnCIDRs = newCFN
-		}
-		// Always advance lastRefresh to avoid hammering the network on every request
-		// even when providers returned empty (transient failure keeps old CIDRs).
-		globalProviderCache.lastRefresh = now
-		refreshed = len(newCF) > 0 || len(newCFN) > 0
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A well-formed but severely truncated feed must not erase a working list.
+	if len(ranges)*2 < len(c.ranges) {
+		return fmt.Errorf("suspicious CDN range count drop from %d to %d", len(c.ranges), len(ranges))
+	}
+	c.ranges = ranges
+	c.updated = now
+	c.openUntil = time.Time{}
+	return nil
+}
 
-	cfCIDRs = append([]string(nil), globalProviderCache.cfCIDRs...)
-	cfnCIDRs = append([]string(nil), globalProviderCache.cfnCIDRs...)
-	return cfCIDRs, cfnCIDRs, refreshed
+func contains(ranges []*net.IPNet, ip net.IP) bool {
+	for _, n := range ranges {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+type edgeStatus int
+
+const (
+	edgeRejected edgeStatus = iota
+	edgeVerified
+	edgePending
+	edgeUnavailable
+)
+
+func (f *Ipfinder) checkEdge(p providers.Provider, ip net.IP, now time.Time) edgeStatus {
+	if ip == nil {
+		return edgeRejected
+	}
+	if contains(f.extra[p], ip) {
+		return edgeVerified
+	}
+	cache := &cfn
+	if p == providers.Cloudflare {
+		cache = &cf4
+		if ip.To4() == nil {
+			cache = &cf6
+		}
+	}
+	cache.mu.RLock()
+	ranges, updated, openUntil := cache.ranges, cache.updated, cache.openUntil
+	cache.mu.RUnlock()
+	if updated.IsZero() {
+		if !f.denyDuringStartup && now.Before(openUntil) {
+			return edgePending
+		}
+		return edgeUnavailable
+	}
+	if now.Sub(updated) >= maxAge {
+		return edgeUnavailable
+	}
+	if contains(ranges, ip) {
+		return edgeVerified
+	}
+	return edgeRejected
 }

@@ -4,8 +4,8 @@ services:
     container_name: traefik
     restart: unless-stopped
     ports:
-      - "80:80"     # http
-      - "8080:8080" # traefik dashboard (api)
+      - "127.0.0.1:80:80"     # http
+      - "127.0.0.1:8080:8080" # traefik dashboard (api)
     volumes:
       - ./traefik-test/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik-test/dynamic.yml:/etc/traefik/dynamic.yml:ro

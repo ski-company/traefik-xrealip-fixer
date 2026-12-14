@@ -3,10 +3,12 @@ http:
     traefik-xrealip-fixer:
       plugin:
         traefik-xrealip-fixer:
+          startupMode: allowAll
           autoRefresh: true
           refreshInterval: 30m
           directDepth: 1
-          geoLite2LicenseKey: "XXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
+          trustedProxies: ["172.16.0.0/12"] # Isolated Docker test network only
+          geoLite2LicenseKey: ""
           debug: true
 
   routers:

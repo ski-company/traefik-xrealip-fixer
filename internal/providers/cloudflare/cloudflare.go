@@ -1,53 +1,46 @@
-// Package cloudflare contains a list of current Cloudflare IP ranges
 package cloudflare
 
 import (
-	"bufio"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"strings"
 	"time"
-
-	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 )
 
-const requestTimeout = 10 * time.Second
+const ClientIPHeaderName = "CF-Connecting-IP"
 
-var httpClient = &http.Client{Timeout: requestTimeout}
+var httpClient = &http.Client{Timeout: 10 * time.Second}
 
-// TrustedIPS fetches Cloudflare's current IP ranges (IPv4 + IPv6).
-func TrustedIPS() []string {
-	urls := []string{
-		"https://www.cloudflare.com/ips-v4",
-		"https://www.cloudflare.com/ips-v6",
+// Fetch keeps the two independently published address families separate.
+func Fetch(family string) ([]string, error) {
+	resp, err := httpClient.Get("https://www.cloudflare.com/ips-" + family)
+	if err != nil {
+		return nil, err
 	}
-
-	var ipList []string
-	for _, url := range urls {
-		resp, err := httpClient.Get(url)
-		if err != nil {
-			logger.LogWarn("Cloudflare IP list fetch failed", "url", url, "error", err.Error())
-			continue
-		}
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			logger.LogWarn("Cloudflare IP list fetch returned unexpected status", "url", url, "status", resp.Status)
-			_ = resp.Body.Close()
-			continue
-		}
-
-		scanner := bufio.NewScanner(resp.Body)
-		for scanner.Scan() {
-			ip := scanner.Text()
-			if ip != "" {
-				ipList = append(ipList, ip)
-			}
-		}
-
-		if err := scanner.Err(); err != nil {
-			logger.LogWarn("Cloudflare IP list read failed", "url", url, "error", err.Error())
-		}
-		_ = resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-
-	return ipList
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > limit {
+		return nil, fmt.Errorf("Cloudflare list too large")
+	}
+	return parse(body, family)
 }
 
-const ClientIPHeaderName = "CF-Connecting-IP"
+func parse(body []byte, family string) ([]string, error) {
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	for _, line := range lines {
+		ip, _, err := net.ParseCIDR(strings.TrimSpace(line))
+		if err != nil || (ip.To4() != nil) != (family == "v4") {
+			return nil, fmt.Errorf("invalid Cloudflare %s list", family)
+		}
+	}
+	return lines, nil
+}

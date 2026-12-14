@@ -5,7 +5,7 @@ entryPoints:
   web:
     address: ":80"
     forwardedHeaders:
-      insecure: true
+      trustedIPs: ["172.16.0.0/12"] # Local Docker test network only
 
 api:
   dashboard: true

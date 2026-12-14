@@ -3,8 +3,8 @@ package ipfinder
 import (
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/helper"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
@@ -15,31 +15,42 @@ import (
 
 // ServeHTTP is the middleware entrypoint.
 func (ipFinder *Ipfinder) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	socketIPStr := helper.ParseSocketIP(req.RemoteAddr)
+	peer := helper.ParseSocketIP(req.RemoteAddr)
+	source := ipFinder.sourceIP(req, peer)
 	matched := detectProvider(req)
 
 	// Step 1: direct path (no provider hints)
 	if matched == providers.Unknown {
-		clientIP := ipFinder.directClientIP(req, socketIPStr)
 		helper.CleanInboundForwardingHeaders(req.Header)
-		ipFinder.applyTrusted(req, providers.Unknown, clientIP)
+		ipFinder.applyTrusted(req, providers.Unknown, source)
 		ipFinder.next.ServeHTTP(rw, req)
 		return
 	}
 
-	providerEdgeIPStr := ipFinder.providerEdgeIP(req, socketIPStr)
-	providerEdgeIP := net.ParseIP(providerEdgeIPStr)
+	providerEdgeIP := net.ParseIP(source)
 
 	helper.CleanInboundForwardingHeaders(req.Header)
 
-	// Step 2: validate socket IP belongs to advertised provider
-	if providerEdgeIP == nil || !ipFinder.isTrustedSocketIP(matched, providerEdgeIP) {
-		ipFinder.rejectUntrusted(rw, req, providerEdgeIPStr)
+	// Step 2: validate the selected edge against the advertised provider
+	switch ipFinder.checkEdge(matched, providerEdgeIP, time.Now()) {
+	case edgePending:
+		// Keep the site available without trusting an unverified visitor header.
+		markUnverified(req)
+		req.Header.Set(helper.XRealIP, source)
+		req.Header.Set(helper.XForwardedFor, source)
+		ipFinder.next.ServeHTTP(rw, req)
+		return
+	case edgeUnavailable:
+		rw.Header().Set("Retry-After", "30")
+		http.Error(rw, "CDN ranges unavailable", http.StatusServiceUnavailable)
+		return
+	case edgeRejected:
+		ipFinder.rejectUntrusted(rw, req, source)
 		return
 	}
 
-	// Step 3: resolve client IP from provider header (fallback to socket)
-	clientIP := ipFinder.resolveClientIP(matched, req, providerEdgeIPStr)
+	// Step 3: resolve client IP from provider header (fallback to edge)
+	clientIP := ipFinder.resolveClientIP(matched, req, source)
 	ipFinder.applyTrusted(req, matched, clientIP)
 
 	ipFinder.next.ServeHTTP(rw, req)
@@ -57,78 +68,52 @@ func detectProvider(req *http.Request) providers.Provider {
 	}
 }
 
-// directClientIP walks X-Forwarded-For from the tail using configured depth, falling back to socket.
-func (ipFinder *Ipfinder) directClientIP(req *http.Request, socketIP string) string {
-	xff := req.Header.Get(helper.XForwardedFor)
-	if xff == "" || ipFinder.directDepth <= 0 {
-		return socketIP
+// sourceIP walks only a continuous chain of trusted proxies. Each must
+// append its peer to XFF. Stop at the first untrusted hop, including a CDN.
+func (f *Ipfinder) sourceIP(req *http.Request, peer string) string {
+	if f.directDepth == 0 || len(f.proxies) == 0 {
+		return peer
 	}
-
-	depth := ipFinder.directDepth
-	if ip, ok, seen := ipFinder.scanXFFTail(xff, depth); ok {
-		return ip
-	} else {
-		if seen < depth {
-			logger.LogDebug(
-				"Direct path: directDepth exceeds XFF length; using socket IP",
-				"socketIP", socketIP,
-				"directDepth", strconv.Itoa(depth),
-				"xffLen", strconv.Itoa(seen),
-			)
-		} else {
-			logger.LogDebug("Direct path: no valid IP found in XFF; using socket IP", "socketIP", socketIP)
-		}
-		return socketIP
+	values := req.Header.Values(helper.XForwardedFor)
+	if len(values) != 1 {
+		return peer
 	}
-}
-
-// providerEdgeIP picks the closest hop IP (tail of XFF) using directDepth, fallback to socket.
-func (ipFinder *Ipfinder) providerEdgeIP(req *http.Request, socketIP string) string {
-	xff := req.Header.Get(helper.XForwardedFor)
-	if ip, ok, _ := ipFinder.scanXFFTail(xff, ipFinder.directDepth); ok {
-		return ip
-	}
-	return socketIP
-}
-
-// scanXFFTail returns the last valid IP within the given depth from the end of XFF.
-// ok=false if none found; seen returns how many hops were inspected.
-func (ipFinder *Ipfinder) scanXFFTail(xff string, depth int) (ip string, ok bool, seen int) {
-	if xff == "" || depth <= 0 {
-		return "", false, 0
-	}
-	start := len(xff)
-	for i := len(xff) - 1; i >= -1 && seen < depth; i-- {
-		if i == -1 || xff[i] == ',' {
-			token := strings.TrimSpace(xff[i+1 : start])
-			seen++
-			if token != "" {
-				if candidate := helper.ExtractClientIP(token); net.ParseIP(candidate) != nil {
-					return candidate, true, seen
-				}
+	rest := values[0]
+	for i := 0; i < f.directDepth && rest != "" && contains(f.proxies, net.ParseIP(peer)); i++ {
+		end := strings.LastIndexByte(rest, ',')
+		token := strings.TrimSpace(rest[end+1:])
+		ip := net.ParseIP(token)
+		if ip == nil {
+			host, port, err := net.SplitHostPort(token)
+			if err != nil || !validPort(port) || net.ParseIP(host) == nil {
+				break
 			}
-			start = i
+			token = host
 		}
+		peer = token
+		if end < 0 {
+			break
+		}
+		rest = rest[:end]
 	}
-	return "", false, seen
+	return peer
 }
 
-// isTrustedSocketIP checks if the socket IP is inside the allowlist for the detected provider.
-func (ipFinder *Ipfinder) isTrustedSocketIP(provider providers.Provider, socketIP net.IP) bool {
-	if socketIP == nil {
+func validPort(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
 		return false
 	}
-	switch provider {
-	case providers.Cloudflare:
-		return ipFinder.contains(providers.Cloudflare, socketIP)
-	case providers.Cloudfront:
-		return ipFinder.contains(providers.Cloudfront, socketIP)
-	default:
-		return false
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		n = n*10 + int(s[i]-'0')
 	}
+	return n > 0 && n <= 65535
 }
 
-// resolveClientIP pulls the client IP from the provider header; falls back to the socket IP.
+// resolveClientIP pulls the client IP from the provider header; falls back to the validated edge.
 func (ipFinder *Ipfinder) resolveClientIP(provider providers.Provider, req *http.Request, fallback string) string {
 	var headerName string
 	switch provider {
@@ -158,7 +143,7 @@ func (ipFinder *Ipfinder) applyTrusted(req *http.Request, provider providers.Pro
 	}
 	helper.AppendXFF(req.Header, clientIP)
 	req.Header.Set(helper.XRealIP, clientIP)
-	if countryCode := lookupCountryCode(clientIP); countryCode != "" {
+	if countryCode := ipFinder.lookupCountryCode(clientIP); countryCode != "" {
 		req.Header.Set(helper.XCountry, countryCode)
 	}
 }
@@ -166,10 +151,14 @@ func (ipFinder *Ipfinder) applyTrusted(req *http.Request, provider providers.Pro
 // rejectUntrusted clears spoofable headers and stops the chain.
 func (ipFinder *Ipfinder) rejectUntrusted(rw http.ResponseWriter, req *http.Request, socketIP string) {
 	logger.LogWarn("Untrusted request from", "remote", socketIP)
+	markUnverified(req)
+	http.Error(rw, "You didn't say the magic word", http.StatusGone)
+}
+
+func markUnverified(req *http.Request) {
 	req.Header.Set(helper.XRealipFixerTrusted, "no")
 	req.Header.Set(helper.XRealipFixerProvider, "unknown")
 	req.Header.Del(helper.XCountry)
 	req.Header.Del(cloudflare.ClientIPHeaderName)
 	req.Header.Del(cloudfront.ClientIPHeaderName)
-	http.Error(rw, "You didn't say the magic word", http.StatusGone)
 }
