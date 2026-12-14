@@ -110,4 +110,5 @@ docker compose -f docker-compose-test.yml down
 - `debug` ajoute les IP du pair et du relais aux rejets journalisés pour ce middleware. Le plugin compte tous les rejets et écrit au plus une ligne toutes les 30 secondes par middleware, fournisseur et motif.
 
 ## Licence
-MIT
+
+[Licence Apache 2.0](LICENSE) (`Apache-2.0`)

@@ -109,8 +109,9 @@ docker compose -f docker-compose-test.yml down
 - `geoLite2DownloadURL` — trusted HTTPS endpoint that receives the license key. Redirects stay on the same origin except for [MaxMind storage](https://dev.maxmind.com/geoip/updating-databases/). The archive and database are each limited to 128 MiB and the decompressed stream to 160 MiB. Country selection prefers geographic country, then registered country, then represented country.
 - `debug` includes peer and edge IPs in sampled rejection logs for this middleware. All rejections are counted, with at most one log entry every 30 seconds per middleware, provider and reason.
 
-## Licence
-MIT
+## License
+
+[Apache License 2.0](LICENSE) (`Apache-2.0`)
 
 ---
 
