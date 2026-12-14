@@ -1,0 +1,4 @@
+services:
+  traefik:
+    # k6 reaches Traefik over the Compose network.
+    ports: !reset []

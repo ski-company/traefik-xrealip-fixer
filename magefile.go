@@ -68,7 +68,7 @@ func Benchmark() error {
 }
 
 func compose(args ...string) error {
-	return run("docker", append([]string{"compose", "-f", "docker-compose-test.yml"}, args...)...)
+	return run("docker", append([]string{"compose", "-f", "docker-compose-test.yml", "-f", "traefik-test/compose-mage.yml"}, args...)...)
 }
 
 // Clean stops the Docker test environment.

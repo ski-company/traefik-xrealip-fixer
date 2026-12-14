@@ -104,7 +104,7 @@ docker compose -f docker-compose-test.yml down
 
 Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and 20 k6 requests through Traefik.
 
-Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-second load test. Use `mage -l` to list targets. Both Docker tests stop the test stack on exit. If ports are busy, export `TEST_HTTP_PORT` and `TEST_DASHBOARD_PORT` before running Mage.
+Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-second load test. Use `mage -l` to list targets. Both Docker tests stop the test stack on exit. Mage publishes no host ports. For manual Docker Compose runs, set `TEST_HTTP_PORT` and `TEST_DASHBOARD_PORT` to change the default ports 80 and 8080.
 
 ## Config fields (struct `Config`)
 - `trustip`: map provider → extra CIDRs.
