@@ -100,6 +100,12 @@ docker compose -f docker-compose-test.yml --profile bench run --rm k6
 docker compose -f docker-compose-test.yml down
 ```
 
+## GitHub Actions and Mage
+
+Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and 20 k6 requests through Traefik.
+
+Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-second load test. Use `mage -l` to list targets. Both Docker tests stop the test stack on exit. If ports are busy, export `TEST_HTTP_PORT` and `TEST_DASHBOARD_PORT` before running Mage.
+
 ## Config fields (struct `Config`)
 - `trustip`: map provider → extra CIDRs.
 - `startupMode` (string) — `allowAll` / `denyAll`.

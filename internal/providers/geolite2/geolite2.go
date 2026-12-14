@@ -85,7 +85,7 @@ func DownloadCountryDatabase(cfg Config) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("GeoLite2 download failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download GeoLite2 Country: unexpected status %d", resp.StatusCode)
@@ -112,7 +112,7 @@ func extractArchive(r io.Reader, compressedLimit, expandedLimit int64) ([]byte, 
 	if err != nil {
 		return nil, fmt.Errorf("open GeoLite2 archive: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	expanded := &io.LimitedReader{R: gz, N: expandedLimit + 1}
 	tr := tar.NewReader(expanded)

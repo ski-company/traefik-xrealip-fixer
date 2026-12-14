@@ -19,7 +19,7 @@ func Fetch(family string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -29,7 +29,7 @@ func Fetch(family string) ([]string, error) {
 		return nil, err
 	}
 	if len(body) > limit {
-		return nil, fmt.Errorf("Cloudflare list too large")
+		return nil, fmt.Errorf("oversized Cloudflare list")
 	}
 	return parse(body, family)
 }

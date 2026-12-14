@@ -81,14 +81,16 @@ func TestDownload(t *testing.T) {
 			if r.URL.Query().Get("license_key") != "hidden-value" {
 				t.Error("missing key")
 			}
-			http.Redirect(w, r, "/file", 302)
+			http.Redirect(w, r, "/file", http.StatusFound)
 		case "/file":
 			if r.Referer() != "" {
 				t.Error("Referer sent")
 			}
-			w.Write(archive)
+			if _, err := w.Write(archive); err != nil {
+				t.Fatal(err)
+			}
 		default:
-			http.Redirect(w, r, "http://example.invalid/"+r.URL.Query().Get("license_key"), 302)
+			http.Redirect(w, r, "http://example.invalid/"+r.URL.Query().Get("license_key"), http.StatusFound)
 		}
 	}}
 	previous := httpClient

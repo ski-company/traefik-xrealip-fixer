@@ -38,7 +38,7 @@ func logKV(level, msg string, kv ...string) {
 	}
 	pairs = append(pairs, "plugin="+pluginName)
 
-	fmt.Fprintf(os.Stdout, "%s %s %s %s\n", ts, level, msg, strings.Join(pairs, " "))
+	_, _ = fmt.Fprintf(os.Stdout, "%s %s %s %s\n", ts, level, msg, strings.Join(pairs, " "))
 }
 
 // Rejections counts every failure but writes at most once per 30 seconds

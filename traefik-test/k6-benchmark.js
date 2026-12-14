@@ -1,21 +1,21 @@
 import http from "k6/http";
-import { check } from "k6";
+import { check, sleep } from "k6";
 
 const base = __ENV.TARGET_URL || "http://traefik/";
 const success = http.expectedStatuses(200);
 const rejected = http.expectedStatuses(410);
 
 export const options = {
-  stages: [
+  ...(__ENV.SMOKE === "1" ? { vus: 1, iterations: 20 } : { stages: [
     { duration: "10s", target: 20 },
     { duration: "30s", target: 50 },
     { duration: "20s", target: 100 },
     { duration: "10s", target: 200 },
     { duration: "10s", target: 0 },
-  ],
+  ] }),
   thresholds: {
-    http_req_failed: ["rate==0"],
-    http_req_duration: ["p(95)<300", "p(99)<500"],
+    "http_req_failed{phase:test}": ["rate==0"],
+    "http_req_duration{phase:test}": ["p(95)<300", "p(99)<500"],
     checks: ["rate==1"],
   },
 };
@@ -34,6 +34,22 @@ const scenarios = [
 // Keep the 40/30/20/10 traffic mix. Exercise both routers and address families.
 const mix = [0, 1, 0, 1, 2, 3, 2, 4, 5, 6];
 
+// Wait for both routers before measuring. Readiness requests are excluded from thresholds.
+export function setup() {
+  for (const host of ["whoami1.local", "whoami2.local"]) {
+    let ready = false;
+    for (let i = 0; i < 30; i++) {
+      const res = http.get(base, {
+        headers: { Host: host }, timeout: "2s", responseCallback: null,
+        tags: { phase: "startup" },
+      });
+      if (res.status === 200) { ready = true; break; }
+      sleep(0.5);
+    }
+    if (!ready) throw new Error(host + " unavailable");
+  }
+}
+
 export default function () {
   const idx = __VU + __ITER;
   const { provider, ip, edge } = scenarios[mix[idx % mix.length]];
@@ -48,7 +64,7 @@ export default function () {
 
   const res = http.get(base, {
     headers,
-    tags: { provider },
+    tags: { provider, phase: "test" },
     responseCallback: reject ? rejected : success,
   });
   check(res, { "expected status": (r) => r.status === (reject ? 410 : 200) });
