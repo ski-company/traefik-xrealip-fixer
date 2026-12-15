@@ -3,12 +3,23 @@ import { Counter } from "k6/metrics";
 import { check, sleep } from "k6";
 
 const smoke = __ENV.SMOKE === "1";
-const routes = ["baseline", "plugin", "geoip"];
 const hosts = {baseline: "baseline.local", plugin: "whoami1.local", geoip: "geoip.local"};
+const routes = Object.keys(hosts);
 const attempts = new Counter("route_requests");
 const base = __ENV.TARGET_URL || "http://traefik/";
 const success = http.expectedStatuses(200);
 const rejected = http.expectedStatuses(410);
+
+const thresholds = {
+  "http_req_failed{phase:test}": ["rate==0"],
+  checks: ["rate==1"],
+};
+if (!smoke) {
+  for (const route of routes) {
+    thresholds[`route_requests{route:${route}}`] = ["count>0"];
+    thresholds[`http_req_duration{route:${route}}`] = ["p(95)<300", "p(99)<500"];
+  }
+}
 
 export const options = {
   ...(smoke ? { vus: 1, iterations: 20 } : { stages: [
@@ -19,18 +30,7 @@ export const options = {
     { duration: "10s", target: 0 },
   ] }),
   summaryTrendStats: ["avg", "med", "p(95)", "p(99)", "count"],
-  thresholds: {
-    "http_req_failed{phase:test}": ["rate==0"],
-    ...(smoke ? {} : {
-      "route_requests{route:baseline}": ["count>0"],
-      "route_requests{route:plugin}": ["count>0"],
-      "route_requests{route:geoip}": ["count>0"],
-      "http_req_duration{route:baseline}": ["p(95)<300", "p(99)<500"],
-      "http_req_duration{route:plugin}": ["p(95)<300", "p(99)<500"],
-      "http_req_duration{route:geoip}": ["p(95)<300", "p(99)<500"],
-    }),
-    checks: ["rate==1"],
-  },
+  thresholds,
 };
 
 // These test-only edges match dynamic.yml even while the feeds are offline.
