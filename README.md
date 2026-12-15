@@ -26,8 +26,8 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - The window closes on the first success or failure. Retries and router reloads never reopen it.
 - With `autoRefresh: false`, each source (CDN and GeoLite2 when enabled) retries a failed initial download until it succeeds. Retries never reopen the `allowAll` window. This instance requests no periodic updates.
 - With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Each valid list immediately replaces the previous one, regardless of its size.
-- GeoLite2 downloads the database once per new in-memory cache. If the response includes a valid `Last-Modified` date, subsequent updates use `HEAD` and skip the download unless the database is newer. A missing or invalid date or unsupported `HEAD` (405/501) falls back to `GET`.
-- On a GeoLite2 HTTP 429, the plugin waits at least the `Retry-After` delay (seconds or HTTP date), or one hour without a valid positive delay. The last valid database stays active. Without a database, requests continue without `X-Country`. A new pod starts with no cached data or retry deadline.
+- By default, GeoLite2 downloads the database once per new in-memory cache. If the response includes a valid `Last-Modified` date, subsequent updates use `HEAD` and skip the download unless the database is newer. A missing or invalid date or unsupported `HEAD` (405/501) falls back to `GET`.
+- On a GeoLite2 HTTP 429, the plugin waits at least the `Retry-After` delay (seconds or HTTP date), or one hour without a valid positive delay. The last valid database stays active. Without a database, requests continue without `X-Country`. Without S3, a new pod starts with no cached data or retry deadline.
 - **CDN lists expire 90 days after their last successful update, even with `autoRefresh: false`.** Unless another middleware refreshes the shared list, affected CDN requests return HTTP 503 after expiry except for ranges explicitly trusted via `trustip`. Keep `autoRefresh: true` (default) on long-running instances.
 
 ## Plugin configuration (dynamic.yml)
@@ -42,7 +42,8 @@ http:
           refreshInterval: 30m         # Go duration, e.g. "12h", "30m"
           directDepth: 1
           trustedProxies: ["192.0.2.0/24"]
-          geoLite2LicenseKey: ""       # optional: MaxMind license key
+          geoLite2S3: false
+          geoLite2Enabled: false
           geoLite2DownloadURL: ""      # optional: MaxMind-compatible download endpoint override
           trustip:                     # optional: extra CIDRs to trust per provider
             cloudflare:
@@ -51,6 +52,30 @@ http:
               - "198.51.100.0/24"
           debug: false
 ```
+
+### MaxMind license key
+
+Remove the inline license key and inject `XREALIP_GEOLITE2_LICENSE_KEY` from a Secret into the Traefik container. Without S3, set `geoLite2Enabled: true` on the relevant middleware instances. A missing key prevents their initialization. For an HTTPS mirror, also set `XREALIP_GEOLITE2_DOWNLOAD_URL` on the pod to the exact `geoLite2DownloadURL` value.
+
+### Optional GeoLite2 S3 cache
+
+Set only `geoLite2S3: true` to use the official MaxMind endpoint with S3. Inject all three keys from a [Kubernetes Secret](https://kubernetes.io/docs/concepts/configuration/secret/) in the Traefik namespace using the names `XREALIP_GEOLITE2_LICENSE_KEY`, `XREALIP_AWS_ACCESS_KEY_ID` and `XREALIP_AWS_SECRET_ACCESS_KEY`. Restart pods after rotation.
+
+```yaml
+# Traefik container
+envFrom:
+  - secretRef:
+      name: xrealip-geoip
+env:
+  - name: XREALIP_S3_BUCKET
+    value: example-geoip-staging
+  - name: XREALIP_S3_REGION
+    value: eu-west-3
+```
+
+Use a separate dedicated private bucket without dots in its name, Secret and IAM key pair per environment. Replace the example bucket and adjust the region. Grant `s3:GetObject` and `s3:PutObject` only on `traefik/GeoLite2-Country.mmdb` and `traefik/refresh.json`, plus `s3:ListBucket` on that bucket to [distinguish missing objects from denied access](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html). Plugins in the same process can read its environment.
+
+The plugin checks S3 in the background on startup and at each refresh. A five-minute lease using [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) coordinates MaxMind downloads. Other pods pick up the latest valid database and shared 429 deadline on their next sync. If S3 is unavailable, the plugin keeps its in-memory database or serves without `X-Country` and retries without contacting MaxMind. Visitor requests only access memory.
 
 ### Headers added / rewritten
 - `X-Real-IP`: selected address. Use this value to identify the visitor only when `X-Realip-Fixer-Trusted: yes`.
@@ -94,7 +119,7 @@ Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-s
 - `startupMode` (string) — `allowAll` / `denyAll`.
 - `autoRefresh` (bool), `refreshInterval` (Go duration).
 - `directDepth` (int), `trustedProxies` (CIDR[]) — XFF hop limit and allowed proxies for direct and CDN traffic.
-- `geoLite2LicenseKey`: MaxMind license key used to download GeoLite2 Country.
+- `geoLite2Enabled` enables GeoLite2 without S3. `geoLite2S3` enables GeoLite2 with S3. Both default to false.
 - `geoLite2DownloadURL` — trusted HTTPS endpoint that receives the license key. Redirects stay on the same origin except for [MaxMind storage](https://dev.maxmind.com/geoip/updating-databases/). The archive and database are each limited to 128 MiB and the decompressed stream to 160 MiB. Country selection prefers geographic country, then registered country, then represented country.
 - `debug` includes peer and edge IPs in sampled rejection logs for this middleware. All rejections are counted, with at most one log entry every 30 seconds per middleware, provider and reason.
 

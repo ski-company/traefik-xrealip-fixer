@@ -17,6 +17,8 @@ services:
         condition: service_healthy
     environment:
       SSL_CERT_DIR: /test-ca
+      XREALIP_GEOLITE2_LICENSE_KEY: test-only
+      XREALIP_GEOLITE2_DOWNLOAD_URL: https://geoip:8443/country
     image: traefik:v3.7.20
     container_name: traefik
     restart: unless-stopped

@@ -14,17 +14,19 @@ func TestGeoCacheIsolation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	get := func(key string) *geoIPCache {
-		g, err := newGeoIPCache(ctx, &config.Config{GeoLite2LicenseKey: key})
+		t.Setenv("XREALIP_GEOLITE2_LICENSE_KEY", key)
+		g, err := newGeoIPCache(ctx, &config.Config{GeoLite2Enabled: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return g
 	}
 	first := get("one")
-	if first == nil || get("") != nil || get("two") == first || get(" one ") != first {
+	if first == nil || get("two") == first || get(" one ") != first {
 		t.Fatal("cache isolation failed")
 	}
-	if _, err := newGeoIPCache(ctx, &config.Config{GeoLite2LicenseKey: "one", GeoLite2DownloadURL: "http://example.invalid"}); err == nil {
+	t.Setenv("XREALIP_GEOLITE2_DOWNLOAD_URL", "http://example.invalid")
+	if _, err := newGeoIPCache(ctx, &config.Config{GeoLite2Enabled: true, GeoLite2DownloadURL: "http://example.invalid"}); err == nil {
 		t.Fatal("accepted HTTP")
 	}
 	cancel()
@@ -40,7 +42,8 @@ func TestGeoDownloadLifetime(t *testing.T) {
 	defer stopFirst()
 	second, stopSecond := context.WithCancel(context.Background())
 	defer stopSecond()
-	cfg := &config.Config{GeoLite2LicenseKey: "shared"}
+	t.Setenv("XREALIP_GEOLITE2_LICENSE_KEY", "shared")
+	cfg := &config.Config{GeoLite2Enabled: true}
 	cache, err := newGeoIPCache(first, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -92,5 +95,25 @@ func TestGeoRateLimit(t *testing.T) {
 	job.attempt("GeoLite2", time.Minute, func() error { return nil })
 	if job.lastSuccess.IsZero() || job.backoff != 0 {
 		t.Fatal("failed to resume after limit")
+	}
+}
+
+func TestGeoSecret(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := &config.Config{GeoLite2Enabled: true}
+	t.Setenv("XREALIP_GEOLITE2_LICENSE_KEY", " ")
+	if _, err := newGeoIPCache(ctx, cfg); err == nil {
+		t.Fatal("missing secret accepted")
+	}
+	t.Setenv("XREALIP_GEOLITE2_LICENSE_KEY", "test-only")
+	t.Setenv("XREALIP_GEOLITE2_DOWNLOAD_URL", "https://mirror.invalid/db")
+	cfg.GeoLite2DownloadURL = "https://other.invalid/db"
+	if _, err := newGeoIPCache(ctx, cfg); err == nil {
+		t.Fatal("unapproved destination accepted")
+	}
+	cfg.GeoLite2DownloadURL = "https://mirror.invalid/db"
+	if g, err := newGeoIPCache(ctx, cfg); err != nil || g.settings.source.LicenseKey != "test-only" {
+		t.Fatal("approved mirror rejected")
 	}
 }

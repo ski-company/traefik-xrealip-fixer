@@ -26,8 +26,8 @@ Chaque requête est marquée via `X-Realip-Fixer-Trusted` (yes/no), `X-Realip-Fi
 - La fenêtre se ferme dès la première réussite ou erreur. Les nouvelles tentatives et les rechargements de routeur ne la rouvrent pas.
 - Avec `autoRefresh: false`, chaque source (CDN et GeoLite2 si activé) réessaie après un échec initial jusqu’au premier succès, sans rouvrir la fenêtre `allowAll`. Aucun rafraîchissement périodique n’est ensuite demandé par cette instance.
 - Avec `autoRefresh`, chaque source conserve sa dernière version valide et réessaie après échec avec un délai croissant de 5 s à 5 min, majoré de 0 à 25 %. L’intervalle normal doit être d’au moins 1 s et de moins de 90 jours. Chaque liste valide remplace immédiatement la précédente, quel que soit le nombre de plages.
-- GeoLite2 effectue un téléchargement initial par cache en mémoire. Si la réponse fournit une date `Last-Modified` valide, les mises à jour suivantes vérifient cette date avec `HEAD` et évitent le téléchargement si la base n’est pas plus récente. Sans date exploitable ou si le serveur ne prend pas en charge `HEAD` (405/501), le plugin utilise `GET`.
-- En cas de HTTP 429 sur GeoLite2, le plugin attend au moins le délai `Retry-After` (secondes ou date HTTP), ou une heure sans délai positif valide. La dernière base valide reste disponible. Sans base, les requêtes continuent sans `X-Country`. Un nouveau pod repart sans cache ni délai mémorisé.
+- Par défaut, GeoLite2 effectue un téléchargement initial par cache en mémoire. Si la réponse fournit une date `Last-Modified` valide, les mises à jour suivantes vérifient cette date avec `HEAD` et évitent le téléchargement si la base n’est pas plus récente. Sans date exploitable ou si le serveur ne prend pas en charge `HEAD` (405/501), le plugin utilise `GET`.
+- En cas de HTTP 429 sur GeoLite2, le plugin attend au moins le délai `Retry-After` (secondes ou date HTTP), ou une heure sans délai positif valide. La dernière base valide reste disponible. Sans base, les requêtes continuent sans `X-Country`. Sans S3, un nouveau pod repart sans cache ni délai mémorisé.
 - **Les listes CDN expirent 90 jours après leur dernière mise à jour réussie, même avec `autoRefresh: false`.** Si aucun autre middleware ne met à jour la liste partagée, les requêtes CDN concernées reçoivent alors une erreur HTTP 503, sauf pour les plages explicitement autorisées via `trustip`. Gardez `autoRefresh: true` (valeur par défaut) sur les instances de longue durée.
 
 ## Configuration du plugin (dynamic.yml)
@@ -42,7 +42,8 @@ http:
           refreshInterval: 30m         # durée Go, ex: "12h", "30m"
           directDepth: 1
           trustedProxies: ["192.0.2.0/24"]
-          geoLite2LicenseKey: ""       # optionnel: clé MaxMind
+          geoLite2S3: false
+          geoLite2Enabled: false
           geoLite2DownloadURL: ""      # optionnel: endpoint de téléchargement compatible MaxMind
           trustip:                     # (optionnel) CIDRs custom par provider
             cloudflare:
@@ -51,6 +52,30 @@ http:
               - "198.51.100.0/24"
           debug: false
 ```
+
+### Clé MaxMind
+
+Retirer la clé de licence du middleware et injecter `XREALIP_GEOLITE2_LICENSE_KEY` depuis un Secret dans le conteneur Traefik. Sans S3, utiliser `geoLite2Enabled: true` sur les middlewares concernés. Une clé manquante empêche leur initialisation. Pour un miroir HTTPS, définir aussi `XREALIP_GEOLITE2_DOWNLOAD_URL` sur le pod avec exactement la même URL que `geoLite2DownloadURL`.
+
+### Cache S3 GeoLite2 facultatif
+
+Activer `geoLite2S3: true` seul pour utiliser le serveur MaxMind officiel avec S3. Injecter les trois clés depuis un [Secret Kubernetes](https://kubernetes.io/docs/concepts/configuration/secret/) du namespace de Traefik, avec les noms `XREALIP_GEOLITE2_LICENSE_KEY`, `XREALIP_AWS_ACCESS_KEY_ID` et `XREALIP_AWS_SECRET_ACCESS_KEY`. Redémarrer les pods après rotation.
+
+```yaml
+# Traefik container
+envFrom:
+  - secretRef:
+      name: xrealip-geoip
+env:
+  - name: XREALIP_S3_BUCKET
+    value: example-geoip-staging
+  - name: XREALIP_S3_REGION
+    value: eu-west-3
+```
+
+Utiliser un bucket privé dédié sans point dans son nom, un Secret et une paire de clés IAM distincts pour chaque environnement. Remplacer le bucket d’exemple et adapter la région. Accorder `s3:GetObject` et `s3:PutObject` uniquement sur `traefik/GeoLite2-Country.mmdb` et `traefik/refresh.json`, ainsi que `s3:ListBucket` sur ce bucket pour [distinguer une absence d’un refus d’accès](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html). Les plugins du même processus peuvent lire son environnement.
+
+Au démarrage puis à chaque rafraîchissement, le plugin vérifie S3 en arrière-plan. Un verrou de cinq minutes par [écriture conditionnelle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) coordonne les téléchargements MaxMind. Les autres pods récupèrent la dernière base valide et le délai des 429 à leur prochaine synchronisation. Si S3 est indisponible, le plugin conserve sa base en mémoire ou sert sans `X-Country` et réessaie sans contacter MaxMind. Les requêtes des visiteurs utilisent uniquement la mémoire.
 
 ### Headers ajoutés / réécrits
 - `X-Real-IP` : adresse sélectionnée. Pour identifier le visiteur, utiliser cette valeur uniquement si `X-Realip-Fixer-Trusted: yes`.
@@ -94,7 +119,7 @@ Les tags et lancements manuels exécutent aussi `mage benchmark` pour les benchm
 - `startupMode` (string) — `allowAll` / `denyAll`.
 - `autoRefresh` (bool), `refreshInterval` (durée Go).
 - `directDepth` (int), `trustedProxies` (CIDR[]) — limite et proxies autorisés pour XFF en direct et via CDN.
-- `geoLite2LicenseKey` : clé MaxMind utilisée pour télécharger GeoLite2 Country.
+- `geoLite2Enabled` active GeoLite2 sans S3. `geoLite2S3` active GeoLite2 avec S3. Les deux sont désactivés par défaut.
 - `geoLite2DownloadURL` — URL HTTPS de confiance qui recevra la clé. Les redirections restent sur la même origine, sauf vers le stockage [officiel de MaxMind](https://dev.maxmind.com/geoip/updating-databases/). Limites de 128 Mio pour l’archive et la base, 160 Mio pour le flux décompressé. Le pays géographique est prioritaire, suivi du pays d’immatriculation et du pays représenté.
 - `debug` ajoute les IP du pair et du relais aux rejets journalisés pour ce middleware. Le plugin compte tous les rejets et écrit au plus une ligne toutes les 30 secondes par middleware, fournisseur et motif.
 

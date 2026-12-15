@@ -12,14 +12,13 @@ http:
           trustip:
             cloudflare: ["192.0.2.10/32", "2001:db8:1::10/128"]
             cloudfront: ["198.51.100.20/32"]
-          geoLite2LicenseKey: ""
           debug: false
 
     geoip:
       plugin:
         traefik-xrealip-fixer:
           <<: *settings
-          geoLite2LicenseKey: "test-only"
+          geoLite2Enabled: true
           geoLite2DownloadURL: "https://geoip:8443/country"
 
   routers:

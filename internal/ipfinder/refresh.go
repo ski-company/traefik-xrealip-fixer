@@ -23,6 +23,7 @@ type refreshJob struct {
 	wake       chan struct{}
 
 	// Only the source's worker accesses the download state.
+	interval    time.Duration
 	lastSuccess time.Time
 	retryAt     time.Time
 	backoff     time.Duration
@@ -36,6 +37,7 @@ func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) 
 	if delay := time.Until(j.lastSuccess.Add(ttl)); delay > 0 {
 		return delay, false
 	}
+	j.interval = ttl
 	if err := load(); err != nil {
 		if err == context.Canceled {
 			return ttl, false
