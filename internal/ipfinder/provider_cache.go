@@ -13,6 +13,7 @@ import (
 const maxAge = 90 * 24 * time.Hour
 
 type rangeCache struct {
+	addrBits  int // 0 accepts both address families.
 	mu        sync.RWMutex
 	ranges    *edgeRanges
 	updated   time.Time
@@ -21,7 +22,9 @@ type rangeCache struct {
 	openUntil time.Time
 }
 
-var cf4, cf6, cfn rangeCache
+var cf4 = rangeCache{addrBits: 32}
+var cf6 = rangeCache{addrBits: 128}
+var cfn rangeCache
 
 // A router reload or a retry must never reopen the initial window.
 func (c *rangeCache) beginInitialLoad() {
@@ -71,6 +74,9 @@ func (c *rangeCache) publish(values []string, now time.Time) error {
 		return fmt.Errorf("empty CDN list")
 	}
 	for _, network := range ranges {
+		if c.addrBits != 0 && network.Addr().BitLen() != c.addrBits {
+			return fmt.Errorf("unexpected address family for CDN network %s", network)
+		}
 		if !network.Addr().IsGlobalUnicast() || network.Addr().IsPrivate() {
 			return fmt.Errorf("non-public CDN network %s", network)
 		}

@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+func TestCloudflareFamilyValidation(t *testing.T) {
+	const v4, v6 = "192.0.2.0/24", "2001:db8::/32"
+	for _, tc := range []struct {
+		bits         int
+		valid, other string
+	}{{cf4.addrBits, v4, v6}, {cf6.addrBits, v6, v4}} {
+		c := rangeCache{addrBits: tc.bits}
+		now := time.Now()
+		if err := c.publish([]string{tc.valid}, now); err != nil {
+			t.Fatal(err)
+		}
+		original := c.ranges
+		for _, invalid := range [][]string{{""}, {tc.other}, {tc.valid, tc.other}, {tc.valid, "invalid"}} {
+			if err := c.publish(invalid, now.Add(time.Hour)); err == nil || c.ranges != original || !c.updated.Equal(now) {
+				t.Fatalf("invalid feed replaced active ranges: %v", invalid)
+			}
+		}
+	}
+}
+
 func TestLastKnownGood(t *testing.T) {
 	var c rangeCache
 	now := time.Now()

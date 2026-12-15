@@ -3,7 +3,6 @@ package cloudflare
 import (
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -31,16 +30,6 @@ func Fetch(family string) ([]string, error) {
 	if len(body) > limit {
 		return nil, fmt.Errorf("oversized Cloudflare list")
 	}
-	return parse(body, family)
-}
-
-func parse(body []byte, family string) ([]string, error) {
-	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	for _, line := range lines {
-		ip, _, err := net.ParseCIDR(strings.TrimSpace(line))
-		if err != nil || (ip.To4() != nil) != (family == "v4") {
-			return nil, fmt.Errorf("invalid Cloudflare %s list", family)
-		}
-	}
-	return lines, nil
+	// The cache validates the address family while parsing each prefix.
+	return strings.Split(strings.TrimSpace(string(body)), "\n"), nil
 }

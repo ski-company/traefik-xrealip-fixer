@@ -1,14 +1,34 @@
 package cloudflare
 
-import "testing"
+import (
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+)
 
-func TestFamilyValidation(t *testing.T) {
-	for _, body := range []string{"", "192.0.2.0/24\ninvalid", "192.0.2.0/24\n2001:db8::/32"} {
-		if _, err := parse([]byte(body), "v4"); err == nil {
-			t.Error("accepted invalid feed")
-		}
+type feedTransport struct{}
+
+func (feedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := "192.0.2.0/24\n198.51.100.0/24\n"
+	if req.URL.Path == "/ips-v6" {
+		body = "2001:db8::/32\n"
 	}
-	if _, err := parse([]byte("2001:db8::/32\n"), "v6"); err != nil {
-		t.Fatal(err)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestFetch(t *testing.T) {
+	previous := httpClient
+	httpClient = &http.Client{Transport: feedTransport{}}
+	defer func() { httpClient = previous }()
+	for family, want := range map[string][]string{
+		"v4": {"192.0.2.0/24", "198.51.100.0/24"},
+		"v6": {"2001:db8::/32"},
+	} {
+		got, err := Fetch(family)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s: got %v, error %v", family, got, err)
+		}
 	}
 }
