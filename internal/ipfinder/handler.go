@@ -15,7 +15,7 @@ import (
 func (f *Ipfinder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := r.Header
 	peer := helper.SocketIP(r.RemoteAddr)
-	source := f.sourceIP(h, peer)
+	source, resolved := f.sourceIP(h, peer)
 	cf, aws := h.Values(cloudflare.ClientIPHeaderName), h.Values(cloudfront.ClientIPHeaderName)
 	if len(cf)+len(aws) > 0 {
 		h.Del(cloudflare.ClientIPHeaderName)
@@ -23,6 +23,14 @@ func (f *Ipfinder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !source.IsValid() {
 		f.reject(w, h, providers.Unknown, "invalid_source", peer, source)
+		return
+	}
+	if !resolved {
+		if len(cf)+len(aws) > 0 {
+			f.reject(w, h, providers.Unknown, "invalid_proxy_chain", peer, source)
+			return
+		}
+		f.forward(w, r, providers.Unknown, source)
 		return
 	}
 	if len(cf)+len(aws) == 0 {
@@ -70,22 +78,25 @@ func (f *Ipfinder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.forward(w, r, provider, visitor)
 }
 
-// Walk only contiguous trusted hops. Never skip a malformed hop or guess
-// which of multiple XFF fields the last proxy appended to.
-func (f *Ipfinder) sourceIP(h http.Header, peer netip.Addr) netip.Addr {
-	if f.directDepth == 0 || !peer.IsValid() {
-		return peer
+// A proxy is a fallback address, never a resolved client. Stop as soon
+// as we reach a non-proxy, ignoring any earlier XFF entries.
+func (f *Ipfinder) sourceIP(h http.Header, peer netip.Addr) (netip.Addr, bool) {
+	if f.directDepth == 0 || !contains(f.proxies, peer) {
+		return peer, peer.IsValid()
 	}
 	values := h.Values(helper.XForwardedFor)
 	if len(values) != 1 {
-		return peer
+		return peer, false
 	}
 	rest := values[0]
-	for i := 0; i < f.directDepth && rest != "" && contains(f.proxies, peer); i++ {
+	for i := 0; i < f.directDepth && rest != ""; i++ {
 		end := strings.LastIndexByte(rest, ',')
 		ip := helper.ForwardedIP(strings.TrimSpace(rest[end+1:]))
 		if !ip.IsValid() {
 			break
+		}
+		if !contains(f.proxies, ip) {
+			return ip, true
 		}
 		peer = ip
 		if end < 0 {
@@ -93,7 +104,7 @@ func (f *Ipfinder) sourceIP(h http.Header, peer netip.Addr) netip.Addr {
 		}
 		rest = rest[:end]
 	}
-	return peer
+	return peer, false
 }
 
 func (f *Ipfinder) forward(w http.ResponseWriter, r *http.Request, provider providers.Provider, ip netip.Addr) {

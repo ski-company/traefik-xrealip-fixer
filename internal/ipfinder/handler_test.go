@@ -43,7 +43,11 @@ func TestForwarding(t *testing.T) {
 		{"direct", "203.0.113.5", "198.51.100.9", "", "203.0.113.5", "direct", 204},
 		{"one proxy", "192.0.2.1", "198.51.100.7, 203.0.113.5", "", "203.0.113.5", "direct", 204},
 		{"two proxies", "192.0.2.1", "[2001:db8::2]:443, 192.0.2.2", "", "2001:db8::2", "direct", 204},
-		{"broken chain", "192.0.2.1", "203.0.113.5, broken", "", "192.0.2.1", "direct", 204},
+		{"broken chain", "192.0.2.1", "203.0.113.5, broken", "", "192.0.2.1", "unknown", 204},
+		{"missing hop", "192.0.2.1", "192.0.2.2", "", "192.0.2.2", "unknown", 204},
+		{"broken second hop", "192.0.2.1", "broken, 192.0.2.2", "", "192.0.2.2", "unknown", 204},
+		{"depth exhausted", "192.0.2.1", "203.0.113.5, 192.0.2.3, 192.0.2.2", "", "192.0.2.3", "unknown", 204},
+		{"unresolved CDN", "192.0.2.1", "", "CF-Connecting-IP", "", "unknown", 410},
 		{"unknown peer", "203.0.113.5", "192.0.2.65", "CF-Connecting-IP", "", "unknown", 410},
 		{"custom", "198.51.100.11", "", "CF-Connecting-IP", "203.0.113.15", "cloudflare", 204},
 		{"cf4", "192.0.2.1", "192.0.2.65", "CF-Connecting-IP", "203.0.113.15", "cloudflare", 204},
@@ -65,6 +69,13 @@ func TestForwarding(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			f.ServeHTTP(w, req)
+			trusted := "yes"
+			if tc.provider == "unknown" {
+				trusted = "no"
+			}
+			if req.Header.Get("X-Realip-Fixer-Trusted") != trusted {
+				t.Fatalf("expected trusted=%s, got %v", trusted, req.Header)
+			}
 			if w.Code != tc.status || req.Header.Get("X-Real-IP") != tc.want || req.Header.Get("X-Forwarded-For") != tc.want || req.Header.Get("X-Realip-Fixer-Provider") != tc.provider {
 				t.Fatalf("%d %v", w.Code, req.Header)
 			}
@@ -302,9 +313,9 @@ func TestCDNHeaders(t *testing.T) {
 func TestForwardedBoundary(t *testing.T) {
 	f := &Ipfinder{directDepth: 2, proxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
 	peer := netip.MustParseAddr("192.0.2.1")
-	for _, values := range [][]string{{"203.0.113.1", "192.0.2.2"}, {"203.0.113.1, 192.0.2.2:0"}, {"203.0.113.1, 192.0.2.2:x"}, {"203.0.113.1, "}} {
+	for _, values := range [][]string{nil, {""}, {"203.0.113.1", "192.0.2.2"}, {"203.0.113.1, 192.0.2.2:0"}, {"203.0.113.1, 192.0.2.2:x"}, {"203.0.113.1, "}} {
 		h := http.Header{"X-Forwarded-For": values}
-		if got := f.sourceIP(h, peer); got != peer {
+		if got, resolved := f.sourceIP(h, peer); got != peer || resolved {
 			t.Errorf("%v returned %v", values, got)
 		}
 	}
