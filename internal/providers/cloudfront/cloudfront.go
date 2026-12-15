@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -51,14 +52,21 @@ func parse(body []byte) ([]string, error) {
 	// Only servers that connect to origins may supply the viewer address.
 	const origin = "CLOUDFRONT_ORIGIN_FACING"
 	var ranges []string
+	// Check the family before merging. The shared cache validates CIDR syntax.
 	for _, entry := range data.IPv4 {
 		if entry.Service == origin {
+			if strings.Contains(entry.IPv4, ":") {
+				return nil, fmt.Errorf("expected IPv4 in CloudFront ip_prefix")
+			}
 			ranges = append(ranges, entry.IPv4)
 		}
 	}
 	v4Count := len(ranges)
 	for _, entry := range data.IPv6 {
 		if entry.Service == origin {
+			if !strings.Contains(entry.IPv6, ":") {
+				return nil, fmt.Errorf("expected IPv6 in CloudFront ipv6_prefix")
+			}
 			ranges = append(ranges, entry.IPv6)
 		}
 	}
