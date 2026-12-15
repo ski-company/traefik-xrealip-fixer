@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
@@ -58,6 +59,9 @@ func New(ctx context.Context, next http.Handler, cfg *config.Config, name string
 	}
 	f.rejections.Middleware = name
 	f.rejections.Debug = cfg.Debug
+	if !cfg.AutoRefresh {
+		logger.LogWarn("autoRefresh disabled, CDN requests may return 503 when shared lists expire", "middleware", name, "maxAge", maxAge.String())
+	}
 	startRefresh(ctx, ttl, cfg.AutoRefresh, f.geoIP)
 	return f, nil
 }

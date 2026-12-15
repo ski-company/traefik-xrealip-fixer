@@ -25,7 +25,8 @@ Chaque requête est marquée via `X-Realip-Fixer-Trusted` (yes/no), `X-Realip-Fi
 - Avec `startupMode: denyAll`, les requêtes CDN non vérifiables reçoivent immédiatement un HTTP 503. Le trafic direct et les relais autorisés par `trustip` restent acceptés dans les deux modes.
 - La fenêtre se ferme dès la première réussite ou erreur. Les nouvelles tentatives et les rechargements de routeur ne la rouvrent pas.
 - Avec `autoRefresh: false`, chaque source (CDN et GeoLite2 si activé) réessaie après un échec initial jusqu’au premier succès, sans rouvrir la fenêtre `allowAll`. Aucun rafraîchissement périodique n’est ensuite demandé par cette instance.
-- Avec `autoRefresh`, chaque source conserve sa dernière version valide et réessaie après échec avec un délai croissant de 5 s à 5 min, majoré de 0 à 25 %. L’intervalle normal doit être d’au moins 1 s et de moins de 90 jours. Chaque liste valide remplace immédiatement la précédente, quel que soit le nombre de plages. Une liste vieille de 90 jours devient inutilisable.
+- Avec `autoRefresh`, chaque source conserve sa dernière version valide et réessaie après échec avec un délai croissant de 5 s à 5 min, majoré de 0 à 25 %. L’intervalle normal doit être d’au moins 1 s et de moins de 90 jours. Chaque liste valide remplace immédiatement la précédente, quel que soit le nombre de plages.
+- **Les listes CDN expirent 90 jours après leur dernière mise à jour réussie, même avec `autoRefresh: false`.** Si aucun autre middleware ne met à jour la liste partagée, les requêtes CDN concernées reçoivent alors une erreur HTTP 503, sauf pour les plages explicitement autorisées via `trustip`. Gardez `autoRefresh: true` (valeur par défaut) sur les instances de longue durée.
 
 ## Configuration du plugin (dynamic.yml)
 ```yaml

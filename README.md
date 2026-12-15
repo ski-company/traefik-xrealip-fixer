@@ -25,7 +25,8 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - With `startupMode: denyAll`, unverified CDN traffic immediately receives HTTP 503. Both modes allow direct traffic and explicit `trustip` matches.
 - The window closes on the first success or failure. Retries and router reloads never reopen it.
 - With `autoRefresh: false`, each source (CDN and GeoLite2 when enabled) retries a failed initial download until it succeeds. Retries never reopen the `allowAll` window. This instance requests no periodic updates.
-- With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Each valid list immediately replaces the previous one, regardless of its size. Lists expire after 90 days.
+- With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Each valid list immediately replaces the previous one, regardless of its size.
+- **CDN lists expire 90 days after their last successful update, even with `autoRefresh: false`.** Unless another middleware refreshes the shared list, affected CDN requests return HTTP 503 after expiry except for ranges explicitly trusted via `trustip`. Keep `autoRefresh: true` (default) on long-running instances.
 
 ## Plugin configuration (dynamic.yml)
 ```yaml
