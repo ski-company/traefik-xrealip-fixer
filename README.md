@@ -26,6 +26,8 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - The window closes on the first success or failure. Retries and router reloads never reopen it.
 - With `autoRefresh: false`, each source (CDN and GeoLite2 when enabled) retries a failed initial download until it succeeds. Retries never reopen the `allowAll` window. This instance requests no periodic updates.
 - With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Each valid list immediately replaces the previous one, regardless of its size.
+- GeoLite2 downloads the database once per new in-memory cache. If the response includes a valid `Last-Modified` date, subsequent updates use `HEAD` and skip the download unless the database is newer. A missing or invalid date or unsupported `HEAD` (405/501) falls back to `GET`.
+- On a GeoLite2 HTTP 429, the plugin waits at least the `Retry-After` delay (seconds or HTTP date), or one hour without a valid positive delay. The last valid database stays active. Without a database, requests continue without `X-Country`. A new pod starts with no cached data or retry deadline.
 - **CDN lists expire 90 days after their last successful update, even with `autoRefresh: false`.** Unless another middleware refreshes the shared list, affected CDN requests return HTTP 503 after expiry except for ranges explicitly trusted via `trustip`. Keep `autoRefresh: true` (default) on long-running instances.
 
 ## Plugin configuration (dynamic.yml)

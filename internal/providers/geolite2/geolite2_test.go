@@ -100,13 +100,13 @@ func TestDownload(t *testing.T) {
 	defer func() { httpClient = previous }()
 	const serverURL = "https://mirror.invalid"
 	cfg := Config{LicenseKey: "hidden-value", DownloadURL: serverURL + "/start"}
-	data, err := DownloadCountryDatabase(context.Background(), cfg)
+	data, _, err := DownloadCountryDatabase(context.Background(), cfg, time.Time{})
 	if err != nil || string(data) != "example" {
 		t.Fatalf("download: %v", err)
 	}
 	for _, endpoint := range []string{serverURL, "http://example.invalid", "https://hidden-value@host", "https://%zzhidden-value"} {
 		cfg.DownloadURL = endpoint
-		_, err = DownloadCountryDatabase(context.Background(), cfg)
+		_, _, err = DownloadCountryDatabase(context.Background(), cfg, time.Time{})
 		if err == nil || strings.Contains(err.Error(), "hidden-value") {
 			t.Fatal("unsafe endpoint or error")
 		}
@@ -172,7 +172,87 @@ func TestCancelActiveDownload(t *testing.T) {
 	previous := httpClient
 	httpClient = &client
 	defer func() { httpClient = previous }()
-	if _, err := DownloadCountryDatabase(ctx, Config{LicenseKey: "test", DownloadURL: DefaultDownloadURL}); err == nil {
+	if _, _, err := DownloadCountryDatabase(ctx, Config{LicenseKey: "test", DownloadURL: DefaultDownloadURL}, time.Time{}); err == nil {
 		t.Fatal("cancelled download succeeded")
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for raw, want := range map[string]time.Duration{
+		"7200": 2 * time.Hour, now.Add(30 * time.Minute).Format(http.TimeFormat): 30 * time.Minute,
+		"": time.Hour, "bad": time.Hour, "0": time.Hour, "-1": time.Hour,
+		"999999999999999": time.Hour, now.Add(-time.Hour).Format(http.TimeFormat): time.Hour,
+	} {
+		if got := retryAfter(raw, now); got != want {
+			t.Errorf("%q: got %v, want %v", raw, got, want)
+		}
+	}
+}
+
+func TestRefreshHTTP(t *testing.T) {
+	archive := geoLite2Archive(t, map[string][]byte{"Country.mmdb": []byte("example")})
+	cfg := Config{LicenseKey: "test", DownloadURL: "https://mirror.invalid"}
+	current := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	newer := current.Add(time.Hour)
+	for _, tc := range []struct {
+		name     string
+		cached   time.Time
+		head     int
+		modified string
+		get      int
+		methods  string
+	}{
+		{"cold", time.Time{}, 0, "", 200, "GET"},
+		{"same", current, 200, current.Format(http.TimeFormat), 0, "HEAD"},
+		{"older", current, 200, current.Add(-time.Hour).Format(http.TimeFormat), 0, "HEAD"},
+		{"updated", current, 200, newer.Format(http.TimeFormat), 200, "HEAD GET"},
+		{"missing date", current, 200, "", 200, "HEAD GET"},
+		{"invalid date", current, 200, "invalid", 200, "HEAD GET"},
+		{"unsupported", current, 405, "", 200, "HEAD GET"},
+		{"not implemented", current, 501, "", 200, "HEAD GET"},
+		{"limited HEAD", current, 429, "", 0, "HEAD"},
+		{"limited GET", time.Time{}, 0, "", 429, "GET"},
+		{"failed HEAD", current, 503, "", 0, "HEAD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var methods []string
+			previous := httpClient
+			defer func() { httpClient = previous }()
+			client := *previous
+			client.Transport = testTransport{handler: func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				w.Header().Set("Retry-After", "7200")
+				if r.Method == http.MethodHead {
+					w.Header().Set("Last-Modified", tc.modified)
+					w.WriteHeader(tc.head)
+					return
+				}
+				w.Header().Set("Last-Modified", newer.Format(http.TimeFormat))
+				w.WriteHeader(tc.get)
+				_, _ = w.Write(archive)
+			}}
+			httpClient = &client
+			data, stamp, err := DownloadCountryDatabase(context.Background(), cfg, tc.cached)
+			if got := strings.Join(methods, " "); got != tc.methods {
+				t.Fatalf("got %s, want %s", got, tc.methods)
+			}
+			if tc.get == 200 {
+				if err != nil || string(data) != "example" || !stamp.Equal(newer) {
+					t.Fatal(stamp, err)
+				}
+				return
+			}
+			if data != nil || !stamp.Equal(tc.cached) {
+				t.Fatal("unexpected cache change")
+			}
+			if tc.head == 429 || tc.get == 429 {
+				if limit, ok := err.(*RateLimitError); !ok || limit.RetryAfter != 2*time.Hour {
+					t.Fatal(err)
+				}
+			} else if (err != nil) != (tc.head == 503) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

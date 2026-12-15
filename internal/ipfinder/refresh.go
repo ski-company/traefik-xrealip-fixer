@@ -8,6 +8,7 @@ import (
 	"github.com/ski-company/traefik-xrealip-fixer/internal/logger"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudflare"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudfront"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/geolite2"
 )
 
 type refreshSubscription struct {
@@ -47,6 +48,9 @@ func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) 
 			j.backoff = 5 * time.Minute
 		}
 		delay := j.backoff + time.Duration(time.Now().UnixNano()%int64(j.backoff/4))
+		if limit, ok := err.(*geolite2.RateLimitError); ok && limit.RetryAfter > delay {
+			delay = limit.RetryAfter
+		}
 		j.retryAt = time.Now().Add(delay)
 		logger.LogWarn("refresh failed, retaining last valid data", "source", name, "retry", delay.String(), "error", err.Error())
 		return delay, true

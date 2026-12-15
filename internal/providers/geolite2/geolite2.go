@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,39 +66,85 @@ type Config struct {
 	DownloadURL string
 }
 
-// DownloadCountryDatabase fetches and extracts the GeoLite2 Country MMDB.
-func DownloadCountryDatabase(ctx context.Context, cfg Config) ([]byte, error) {
-	if cfg.LicenseKey == "" {
-		return nil, errors.New("MaxMind GeoLite2 license key is required")
-	}
+// RateLimitError carries only the delay, never the request URL or license key.
+type RateLimitError struct{ RetryAfter time.Duration }
 
-	downloadURL, err := countryDownloadURL(cfg.DownloadURL, cfg.LicenseKey)
-	if err != nil {
-		return nil, err
-	}
+func (e *RateLimitError) Error() string { return "GeoLite2 rate limited (HTTP 429)" }
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+func retryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if seconds, err := strconv.ParseUint(raw, 10, 64); err == nil && seconds > 0 && seconds <= uint64((1<<63-1)/time.Second) {
+		return time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(raw); err == nil && date.After(now) {
+		return date.Sub(now)
+	}
+	return time.Hour
+}
+
+func request(ctx context.Context, method, endpoint string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return nil, errors.New("invalid GeoLite2 download request")
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, errors.New("GeoLite2 download failed")
+		return nil, errors.New("GeoLite2 request failed")
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		_ = resp.Body.Close()
+		return nil, &RateLimitError{RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+	}
+	return resp, nil
+}
+
+// DownloadCountryDatabase returns nil data when the published database is current.
+func DownloadCountryDatabase(ctx context.Context, cfg Config, current time.Time) ([]byte, time.Time, error) {
+	if cfg.LicenseKey == "" {
+		return nil, current, errors.New("MaxMind GeoLite2 license key is required")
+	}
+	endpoint, err := countryDownloadURL(cfg.DownloadURL, cfg.LicenseKey)
+	if err != nil {
+		return nil, current, err
+	}
+
+	if !current.IsZero() {
+		head, err := request(ctx, http.MethodHead, endpoint)
+		if err != nil {
+			return nil, current, err
+		}
+		_ = head.Body.Close()
+		switch head.StatusCode {
+		case http.StatusOK:
+			modified, err := http.ParseTime(head.Header.Get("Last-Modified"))
+			if err == nil && !modified.After(current) {
+				return nil, current, nil
+			}
+		case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			// Mirrors without HEAD support still work through GET.
+		default:
+			return nil, current, fmt.Errorf("GeoLite2 HEAD: unexpected status %d", head.StatusCode)
+		}
+	}
+
+	resp, err := request(ctx, http.MethodGet, endpoint)
+	if err != nil {
+		return nil, current, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download GeoLite2 Country: unexpected status %d", resp.StatusCode)
+		return nil, current, fmt.Errorf("GeoLite2 GET: unexpected status %d", resp.StatusCode)
 	}
-
 	if resp.ContentLength > maxArchiveBytes {
-		return nil, errors.New("GeoLite2 archive too large")
+		return nil, current, errors.New("GeoLite2 archive too large")
 	}
 	data, err := ExtractCountryDatabase(resp.Body)
 	if err != nil {
-		return nil, errors.New("invalid or oversized GeoLite2 archive")
+		return nil, current, errors.New("invalid or oversized GeoLite2 archive")
 	}
-	return data, nil
+	// Only the GET response describes the bytes we actually received.
+	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
+	return data, modified, nil
 }
 
 // ExtractCountryDatabase returns the first MMDB file found in a MaxMind tar.gz archive.

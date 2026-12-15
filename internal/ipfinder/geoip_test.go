@@ -7,6 +7,7 @@ import (
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/mmdb"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/geolite2"
 )
 
 func TestGeoCacheIsolation(t *testing.T) {
@@ -70,8 +71,26 @@ func TestGeoDownloadLifetime(t *testing.T) {
 
 func TestInvalidGeoUpdateRetainsReader(t *testing.T) {
 	current := &mmdb.Reader{}
-	cache := &geoIPCache{reader: current}
-	if err := cache.publish([]byte("invalid")); err == nil || cache.reader != current {
+	previous := time.Now()
+	cache := &geoIPCache{reader: current, modified: previous}
+	if err := cache.publish([]byte("invalid"), previous.Add(time.Hour)); err == nil || cache.reader != current || !cache.modified.Equal(previous) {
 		t.Fatal("invalid update replaced the active reader")
+	}
+}
+
+func TestGeoRateLimit(t *testing.T) {
+	var job refreshJob
+	calls := 0
+	limited := func() error { calls++; return &geolite2.RateLimitError{RetryAfter: 2 * time.Hour} }
+	for i := 0; i < 2; i++ {
+		delay, retry := job.attempt("GeoLite2", time.Minute, limited)
+		if !retry || delay < 119*time.Minute || delay > 2*time.Hour || calls != 1 {
+			t.Fatalf("retry=%v delay=%v calls=%d", retry, delay, calls)
+		}
+	}
+	job.retryAt = time.Time{}
+	job.attempt("GeoLite2", time.Minute, func() error { return nil })
+	if job.lastSuccess.IsZero() || job.backoff != 0 {
+		t.Fatal("failed to resume after limit")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
 	"github.com/ski-company/traefik-xrealip-fixer/internal/mmdb"
@@ -14,6 +15,7 @@ import (
 type geoIPCache struct {
 	mu          sync.RWMutex
 	reader      *mmdb.Reader
+	modified    time.Time // Only accessed by the shared refresh worker.
 	settings    geolite2.Config
 	downloadCtx context.Context
 	cancel      context.CancelFunc
@@ -63,23 +65,24 @@ func newGeoIPCache(ctx context.Context, cfg *config.Config) (*geoIPCache, error)
 }
 
 func (g *geoIPCache) load() error {
-	data, err := geolite2.DownloadCountryDatabase(g.downloadCtx, g.settings)
+	data, modified, err := geolite2.DownloadCountryDatabase(g.downloadCtx, g.settings, g.modified)
 	if g.downloadCtx.Err() != nil {
 		return g.downloadCtx.Err()
 	}
-	if err != nil {
+	if err != nil || data == nil {
 		return err
 	}
-	return g.publish(data)
+	return g.publish(data, modified)
 }
 
-func (g *geoIPCache) publish(data []byte) error {
+func (g *geoIPCache) publish(data []byte, modified time.Time) error {
 	reader, err := mmdb.Open(data)
 	if err != nil {
 		return err
 	}
 	g.mu.Lock()
 	g.reader = reader
+	g.modified = modified
 	g.mu.Unlock()
 	return nil
 }
