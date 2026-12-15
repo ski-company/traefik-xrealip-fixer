@@ -26,33 +26,29 @@ http:
     baseline:
       rule: Host(`baseline.local`)
       entryPoints: [web]
-      service: whoami1-svc
+      service: whoami-svc
     geoip:
       rule: Host(`geoip.local`)
       entryPoints: [web]
-      service: whoami1-svc
+      service: whoami-svc
       middlewares: [geoip]
     whoami1-router:
       rule: Host(`whoami1.local`)
       entryPoints:
         - web
-      service: whoami1-svc
+      service: whoami-svc
       middlewares:
         - traefik-xrealip-fixer
     whoami2-router:
       rule: Host(`whoami2.local`)
       entryPoints:
         - web
-      service: whoami2-svc
+      service: whoami-svc
       middlewares:
         - traefik-xrealip-fixer
 
   services:
-    whoami1-svc:
+    whoami-svc:
       loadBalancer:
         servers:
-          - url: "http://whoami1:80"
-    whoami2-svc:
-      loadBalancer:
-        servers:
-          - url: "http://whoami2:80"
+          - url: "http://whoami:80"

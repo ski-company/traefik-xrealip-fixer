@@ -32,29 +32,10 @@ services:
     networks:
       - proxy
 
-  whoami1:
+  whoami:
     image: traefik/whoami:v1.11.0
-    container_name: whoami1
     restart: unless-stopped
-    expose:
-      - "80"
-    environment:
-      - WHOAMI_NAME=whoami1
-      - WHOAMI_PORT_NUMBER=80
-    networks:
-      - proxy
-  
-  whoami2:
-    image: traefik/whoami:v1.11.0
-    container_name: whoami2
-    restart: unless-stopped
-    expose:
-      - "80"
-    environment:
-      - WHOAMI_NAME=whoami2
-      - WHOAMI_PORT_NUMBER=80
-    networks:
-      - proxy
+    networks: [proxy]
 
   k6:
     image: grafana/k6:0.53.0
@@ -63,8 +44,7 @@ services:
     profiles: ["bench"]
     depends_on:
       - traefik
-      - whoami1
-      - whoami2
+      - whoami
     entrypoint: ["k6"]
     command: ["run", "/scripts/k6-benchmark.js"]
     volumes:
