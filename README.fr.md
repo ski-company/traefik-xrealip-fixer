@@ -95,19 +95,21 @@ http:
 
 ## Tests locaux
 
-Seul k6 peut simuler un proxy sur le réseau Docker de test. Les scénarios utilisent des plages de documentation déclarées dans `dynamic.yml`. Le script vérifie les IP, le fournisseur, le nettoyage des en-têtes et les 410 attendus. Il mesure la durée HTTP complète. Seule la variable `TARGET_URL` modifie la cible.
+Le test de charge compare trois routes vers le même service whoami. `baseline` contourne le plugin, `plugin` résout l’IP et `geoip` ajoute le pays. Un serveur Go sert une base MMDB synthétique en HTTPS, sans clé MaxMind. Le test attend `X-Country: FR` avant les mesures. Les rejets HTTP 410 sont vérifiés séparément par `mage integration`.
+
+Comparer les p95 et p99 de `http_req_duration` par route et soustraire la référence au même percentile pour estimer le surcoût. Les requêtes alternent sur le même banc. Le débit par route indique la charge partagée, pas la capacité maximale de chaque configuration. La base synthétique ne reproduit pas la taille de la base réelle.
 
 ```bash
 go test -race ./...
 go test -bench=BenchmarkServe -benchmem ./internal/ipfinder
-docker compose -f docker-compose-test.yml up -d
+docker compose -f docker-compose-test.yml up --build -d
 docker compose -f docker-compose-test.yml --profile bench run --rm k6
-docker compose -f docker-compose-test.yml down
+docker compose -f docker-compose-test.yml down --volumes
 ```
 
 ## GitHub Actions et Mage
 
-Installer Go, Docker Compose et les [outils de la CI](.github/workflows/ci.yml). Lancer `mage` pour reproduire les contrôles de chaque push et pull request. Mage vérifie le formatage avec gofmt, lance go vet, golangci-lint, les tests avec détection des accès concurrents et govulncheck, puis compile le plugin et envoie 20 requêtes k6 à travers Traefik.
+Installer Go, Docker Compose et les [outils de la CI](.github/workflows/ci.yml). Lancer `mage` pour reproduire les contrôles de chaque push et pull request. Mage vérifie le formatage avec gofmt, lance go vet, golangci-lint, les tests avec détection des accès concurrents et govulncheck, puis compile le plugin et envoie 60 requêtes k6 à travers Traefik.
 
 Les tags et lancements manuels exécutent aussi `mage benchmark` pour les benchmarks Go et un test de charge de 80 s. Utiliser `mage -l` pour lister les cibles. Les deux tests Docker arrêtent le banc à la fin. Mage ne publie aucun port sur la machine hôte. Pour un lancement manuel avec Docker Compose, les variables `TEST_HTTP_PORT` et `TEST_DASHBOARD_PORT` permettent de changer les ports 80 et 8080.
 

@@ -1,5 +1,22 @@
 services:
+  geoip:
+    build: ./traefik-test/geoip
+    environment:
+      SSL_CERT_FILE: /ca/geoip.pem
+    volumes:
+      - test-ca:/ca
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "/geoip", "health"]
+      interval: 1s
+      retries: 15
+
   traefik:
+    depends_on:
+      geoip:
+        condition: service_healthy
+    environment:
+      SSL_CERT_DIR: /test-ca
     image: traefik:v3.6.15
     container_name: traefik
     restart: unless-stopped
@@ -7,6 +24,7 @@ services:
       - "127.0.0.1:${TEST_HTTP_PORT:-80}:80"     # http
       - "127.0.0.1:${TEST_DASHBOARD_PORT:-8080}:8080" # traefik dashboard (api)
     volumes:
+      - test-ca:/test-ca:ro
       - ./traefik-test/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik-test/dynamic.yml:/etc/traefik/dynamic.yml:ro
       # Mount the plugin source into Traefik's local plugins path (readme recommended path)
@@ -63,3 +81,6 @@ networks:
     ipam:
       config:
         - subnet: 172.30.251.0/28
+
+volumes:
+  test-ca:

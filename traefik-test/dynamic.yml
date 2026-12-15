@@ -2,7 +2,7 @@ http:
   middlewares:
     traefik-xrealip-fixer:
       plugin:
-        traefik-xrealip-fixer:
+        traefik-xrealip-fixer: &settings
           startupMode: allowAll
           autoRefresh: true
           refreshInterval: 30m
@@ -15,7 +15,23 @@ http:
           geoLite2LicenseKey: ""
           debug: false
 
+    geoip:
+      plugin:
+        traefik-xrealip-fixer:
+          <<: *settings
+          geoLite2LicenseKey: "test-only"
+          geoLite2DownloadURL: "https://geoip:8443/country"
+
   routers:
+    baseline:
+      rule: Host(`baseline.local`)
+      entryPoints: [web]
+      service: whoami1-svc
+    geoip:
+      rule: Host(`geoip.local`)
+      entryPoints: [web]
+      service: whoami1-svc
+      middlewares: [geoip]
     whoami1-router:
       rule: Host(`whoami1.local`)
       entryPoints:

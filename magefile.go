@@ -28,7 +28,9 @@ func InstallDeps() error { return run("go", "mod", "download") }
 func Tidy() error { return run("go", "mod", "tidy") }
 
 // Fmt formats the plugin and Magefile locally.
-func Fmt() error { return run("gofmt", "-w", "magefile.go", "traefik-xrealip-fixer.go", "internal") }
+func Fmt() error {
+	return run("gofmt", "-w", "magefile.go", "traefik-xrealip-fixer.go", "internal", "traefik-test/geoip")
+}
 
 // Lint checks formatting without modifying the checkout.
 func Lint() error {
@@ -56,7 +58,7 @@ func Vuln() error { return run("govulncheck", "./...") }
 // Build checks compilation of the plugin packages.
 func Build() error { return run("go", "build", "-trimpath", "./...") }
 
-// Integration verifies both routers with a short k6 run.
+// Integration verifies all routes with a short k6 run.
 func Integration() error { return runK6("1") }
 
 // Benchmark runs Go benchmarks and the full Traefik load test.
@@ -72,7 +74,7 @@ func compose(args ...string) error {
 }
 
 // Clean stops the Docker test environment.
-func Clean() error { return compose("down") }
+func Clean() error { return compose("down", "--volumes") }
 
 func runK6(smoke string) (err error) {
 	defer func() {
@@ -83,7 +85,7 @@ func runK6(smoke string) (err error) {
 			err = cleanupErr
 		}
 	}()
-	return compose("--profile", "bench", "run", "--rm", "-e", "SMOKE="+smoke, "k6")
+	return compose("--profile", "bench", "run", "--build", "--rm", "-e", "SMOKE="+smoke, "k6")
 }
 
 func run(name string, args ...string) error {

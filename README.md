@@ -95,19 +95,21 @@ http:
 
 ## Local tests
 
-Only k6 can simulate a proxy on the test Docker network. Scenarios use documentation ranges declared in `dynamic.yml`. The script checks client IPs, providers, header cleanup and expected 410 responses. It measures end-to-end HTTP duration. Only `TARGET_URL` overrides the target.
+The load test compares three routes to the same whoami backend. `baseline` bypasses the plugin, `plugin` resolves the IP and `geoip` adds the country. A Go server serves a synthetic MMDB over HTTPS without a MaxMind key. Measurements start only after `X-Country: FR` appears. Run `mage integration` to check HTTP 410 responses separately.
+
+Compare the p95 and p99 of `http_req_duration` by route. Subtract the baseline at the same percentile to estimate overhead. Requests alternate on a shared test stack, so per-route throughput reflects the shared load. The synthetic database is smaller than the production database.
 
 ```bash
 go test -race ./...
 go test -bench=BenchmarkServe -benchmem ./internal/ipfinder
-docker compose -f docker-compose-test.yml up -d
+docker compose -f docker-compose-test.yml up --build -d
 docker compose -f docker-compose-test.yml --profile bench run --rm k6
-docker compose -f docker-compose-test.yml down
+docker compose -f docker-compose-test.yml down --volumes
 ```
 
 ## GitHub Actions and Mage
 
-Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and 20 k6 requests through Traefik.
+Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and 60 k6 requests through Traefik.
 
 Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-second load test. Use `mage -l` to list targets. Both Docker tests stop the test stack on exit. Mage publishes no host ports. For manual Docker Compose runs, set `TEST_HTTP_PORT` and `TEST_DASHBOARD_PORT` to change the default ports 80 and 8080.
 
