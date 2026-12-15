@@ -78,10 +78,6 @@ func (c *rangeCache) publish(values []string, now time.Time) error {
 	index := indexRanges(ranges)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// A well-formed but severely truncated feed must not erase a working list.
-	if c.ranges != nil && len(ranges)*2 < c.ranges.count {
-		return fmt.Errorf("suspicious CDN range count drop from %d to %d", c.ranges.count, len(ranges))
-	}
 	c.ranges = index
 	c.updated = now
 	c.openUntil = time.Time{}
@@ -91,14 +87,13 @@ func (c *rangeCache) publish(values []string, now time.Time) error {
 // Use the shortest published prefix per family as a bucket key. Every
 // network fits in exactly one bucket, even with overlapping CIDRs.
 type edgeRanges struct {
-	count          int
 	small          []netip.Prefix
 	buckets        map[netip.Prefix][]netip.Prefix
 	v4Bits, v6Bits int
 }
 
 func indexRanges(ranges []netip.Prefix) *edgeRanges {
-	r := &edgeRanges{count: len(ranges), v4Bits: 32, v6Bits: 128}
+	r := &edgeRanges{v4Bits: 32, v6Bits: 128}
 	if len(ranges) < 32 {
 		r.small = ranges
 		return r

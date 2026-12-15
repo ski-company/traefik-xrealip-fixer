@@ -16,13 +16,27 @@ func TestLastKnownGood(t *testing.T) {
 	if err := c.publish([]string{"203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"}, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, invalid := range [][]string{nil, {"192.0.2.0/24"}, {"192.0.2.0/24", "bad"}, {"0.0.0.0/0"}, {"192.0.2.1/24"}} {
+	for _, invalid := range [][]string{nil, {"10.0.0.0/8"}, {"192.0.2.0/24", "bad"}, {"0.0.0.0/0"}, {"192.0.2.1/24"}} {
 		if err := c.publish(invalid, now.Add(time.Hour)); err == nil {
 			t.Fatalf("accepted %v", invalid)
 		}
 		if !c.updated.Equal(now) || !c.ranges.contains(netip.MustParseAddr("203.0.113.1")) {
 			t.Fatal("overwrote the last good copy")
 		}
+	}
+}
+
+func TestSmallerListReplacesCacheImmediately(t *testing.T) {
+	var c rangeCache
+	now := time.Now()
+	if err := c.publish([]string{"203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.publish([]string{"192.0.2.0/24"}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.updated.Equal(now.Add(time.Hour)) || !c.ranges.contains(netip.MustParseAddr("192.0.2.1")) || c.ranges.contains(netip.MustParseAddr("203.0.113.1")) {
+		t.Fatal("smaller list did not replace the previous ranges")
 	}
 }
 
