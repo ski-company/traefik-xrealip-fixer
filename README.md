@@ -24,6 +24,7 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - With `startupMode: allowAll` (default), any IPv4 or IPv6 edge can pass for up to 10 seconds during the first download of its list. The plugin strips CDN headers, sets X-Real-IP and XFF to the edge address and reports `Trusted=no` and `Provider=unknown`. Explicit `trustip` ranges remain verified. For CDN-only sites, also restrict access at the origin.
 - With `startupMode: denyAll`, unverified CDN traffic immediately receives HTTP 503. Both modes allow direct traffic and explicit `trustip` matches.
 - The window closes on the first success or failure. Retries and router reloads never reopen it.
+- With `autoRefresh: false`, each source (CDN and GeoLite2 when enabled) retries a failed initial download until it succeeds. Retries never reopen the `allowAll` window. This instance requests no periodic updates.
 - With `autoRefresh`, each source retains its last valid copy and retries after failure with a delay growing from 5 s to 5 min plus 0–25% jitter. The regular interval must be at least 1 s and less than 90 days. Updates dropping more than 50% of the ranges are rejected. Lists expire after 90 days.
 
 ## Plugin configuration (dynamic.yml)

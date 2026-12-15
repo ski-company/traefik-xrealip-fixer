@@ -31,8 +31,8 @@ func TestBackoff(t *testing.T) {
 	calls := 0
 	load := func() error { calls++; return errors.New("offline") }
 	for i := 0; i < 2; i++ {
-		delay := j.attempt("test", 24*time.Hour, load)
-		if delay <= 0 || delay > 7*time.Second {
+		delay, retry := j.attempt("test", 24*time.Hour, load)
+		if !retry || delay <= 0 || delay > 7*time.Second {
 			t.Fatalf("unexpected delay %v", delay)
 		}
 	}
@@ -43,6 +43,65 @@ func TestBackoff(t *testing.T) {
 	j.attempt("test", 24*time.Hour, func() error { return nil })
 	if j.backoff != 0 || j.lastSuccess.IsZero() {
 		t.Fatal("did not recover")
+	}
+}
+
+func TestInitialRetryWithoutAutoRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var c rangeCache
+	var calls atomic.Int32
+	started := make(chan struct{})
+	fetch := func() ([]string, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			return nil, errors.New("offline")
+		}
+		return []string{"192.0.2.0/24"}, nil
+	}
+	// Seed a short backoff so the test exercises the real timer without a 5s wait.
+	c.refresh.backoff = 10 * time.Millisecond
+	c.run(ctx, "test", 50*time.Millisecond, false, fetch)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("initial load never started")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.mu.RLock()
+		ready := !c.updated.IsZero()
+		c.mu.RUnlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed initial load was not retried")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("expected one failure and one success, got %d calls", n)
+	}
+}
+
+func TestInitialRetryCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var j refreshJob
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		j.initialLoad(ctx, "test", time.Hour, func() error {
+			cancel()
+			return errors.New("offline")
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled worker still waiting for retry")
 	}
 }
 

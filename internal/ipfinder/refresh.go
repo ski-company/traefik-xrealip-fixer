@@ -22,14 +22,15 @@ type refreshJob struct {
 	backoff     time.Duration
 }
 
-func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) time.Duration {
+// The second result tells one-shot callers whether to wait for a retry.
+func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) (time.Duration, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if delay := time.Until(j.retryAt); delay > 0 {
-		return delay
+		return delay, true
 	}
 	if delay := time.Until(j.lastSuccess.Add(ttl)); delay > 0 {
-		return delay
+		return delay, false
 	}
 	if err := load(); err != nil {
 		j.backoff *= 2
@@ -42,13 +43,31 @@ func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) 
 		delay := j.backoff + time.Duration(time.Now().UnixNano()%int64(j.backoff/4))
 		j.retryAt = time.Now().Add(delay)
 		logger.LogWarn("refresh failed, retaining last valid data", "source", name, "retry", delay.String(), "error", err.Error())
-		return delay
+		return delay, true
 	}
 	j.backoff = 0
 	j.retryAt = time.Time{}
 	j.lastSuccess = time.Now()
 	logger.LogInfo("refresh complete", "source", name)
-	return ttl
+	return ttl, false
+}
+
+// All routers share the download lock and retry deadline. Stop once a
+// successful load is available, even if another router performed it.
+func (j *refreshJob) initialLoad(ctx context.Context, name string, ttl time.Duration, load func() error) {
+	for ctx.Err() == nil {
+		delay, retry := j.attempt(name, ttl, load)
+		if !retry {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 // One periodic worker per source, regardless of the number of routers.
@@ -58,7 +77,7 @@ func (j *refreshJob) start(ctx context.Context, name string, ttl time.Duration, 
 		return
 	}
 	if !auto {
-		go j.attempt(name, ttl, load)
+		go j.initialLoad(ctx, name, ttl, load)
 		return
 	}
 	j.scheduleMu.Lock()
@@ -108,7 +127,8 @@ func (j *refreshJob) loop(name string, load func() error) {
 		}
 		wake := j.wake
 		j.scheduleMu.Unlock()
-		timer := time.NewTimer(j.attempt(name, ttl, load))
+		delay, _ := j.attempt(name, ttl, load)
+		timer := time.NewTimer(delay)
 		select {
 		case <-wake:
 			timer.Stop()
