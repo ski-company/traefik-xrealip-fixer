@@ -98,7 +98,9 @@ http:
 
 The load test compares three routes to the same whoami backend. `baseline` bypasses the plugin, `plugin` resolves the IP and `geoip` adds the country. A Go server serves a synthetic MMDB over HTTPS without a MaxMind key. Measurements start only after `X-Country: FR` appears. Run `mage integration` to check HTTP 410 responses separately.
 
-Compare the p95 and p99 of `http_req_duration` by route. Subtract the baseline at the same percentile to estimate overhead. Requests alternate on a shared test stack, so per-route throughput reflects the shared load. The synthetic database is smaller than the production database.
+`mage benchmark` subtracts the `baseline` p95 and p99 from the corresponding percentiles of `plugin` and `geoip`. It fails if any difference exceeds 10 ms at p95 or 25 ms at p99, or if a measurement is missing. To change the limits in milliseconds, run e.g. `MAX_OVERHEAD_P95_MS=5 MAX_OVERHEAD_P99_MS=15 mage benchmark`.
+
+Requests alternate on a shared test stack, so per-route throughput reflects the shared load. The synthetic database is smaller than the production database.
 
 ```bash
 go test -race ./...

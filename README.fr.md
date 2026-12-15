@@ -98,7 +98,9 @@ http:
 
 Le test de charge compare trois routes vers le même service whoami. `baseline` contourne le plugin, `plugin` résout l’IP et `geoip` ajoute le pays. Un serveur Go sert une base MMDB synthétique en HTTPS, sans clé MaxMind. Le test attend `X-Country: FR` avant les mesures. Les rejets HTTP 410 sont vérifiés séparément par `mage integration`.
 
-Comparer les p95 et p99 de `http_req_duration` par route et soustraire la référence au même percentile pour estimer le surcoût. Les requêtes alternent sur le même banc. Le débit par route indique la charge partagée, pas la capacité maximale de chaque configuration. La base synthétique ne reproduit pas la taille de la base réelle.
+`mage benchmark` soustrait les p95 et p99 de `baseline` aux percentiles correspondants de `plugin` et `geoip`. Le test échoue si un écart dépasse 10 ms au p95 ou 25 ms au p99, ou si une mesure manque. Pour ajuster les seuils en millisecondes, lancer par exemple `MAX_OVERHEAD_P95_MS=5 MAX_OVERHEAD_P99_MS=15 mage benchmark`.
+
+Les requêtes alternent sur le même banc. Le débit par route indique la charge partagée, pas la capacité maximale de chaque configuration. La base synthétique ne reproduit pas la taille de la base réelle.
 
 ```bash
 go test -race ./...

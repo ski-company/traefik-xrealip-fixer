@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+
+	"github.com/ski-company/traefik-xrealip-fixer/traefik-test/benchmark"
 )
 
 var Default = All
@@ -59,14 +61,27 @@ func Vuln() error { return run("govulncheck", "./...") }
 func Build() error { return run("go", "build", "-trimpath", "./...") }
 
 // Integration verifies all routes with a short k6 run.
-func Integration() error { return runK6("1") }
+func Integration() error { return runK6("-e", "SMOKE=1", "k6") }
 
 // Benchmark runs Go benchmarks and the full Traefik load test.
 func Benchmark() error {
+	limits, err := benchmark.FromEnv()
+	if err != nil {
+		return err
+	}
 	if err := run("go", "test", "-run", "^$", "-bench=BenchmarkServe", "-benchmem", "./internal/ipfinder"); err != nil {
 		return err
 	}
-	return runK6("0")
+	dir, err := os.MkdirTemp("", "k6-results-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	user := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	if err := runK6("--user", user, "-v", dir+":/results", "k6", "run", "--summary-export=/results/summary.json", "/scripts/k6-benchmark.js"); err != nil {
+		return err
+	}
+	return limits.Check(dir+"/summary.json", os.Stdout)
 }
 
 func compose(args ...string) error {
@@ -76,7 +91,7 @@ func compose(args ...string) error {
 // Clean stops the Docker test environment.
 func Clean() error { return compose("down", "--volumes") }
 
-func runK6(smoke string) (err error) {
+func runK6(args ...string) (err error) {
 	defer func() {
 		if err != nil {
 			_ = compose("logs", "traefik")
@@ -85,7 +100,7 @@ func runK6(smoke string) (err error) {
 			err = cleanupErr
 		}
 	}()
-	return compose("--profile", "bench", "run", "--build", "--rm", "-e", "SMOKE="+smoke, "k6")
+	return compose(append([]string{"--profile", "bench", "run", "--build", "--rm"}, args...)...)
 }
 
 func run(name string, args ...string) error {
