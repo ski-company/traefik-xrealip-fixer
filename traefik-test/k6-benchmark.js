@@ -108,10 +108,11 @@ function request({provider, ip, edge}, route, host) {
     return;
   }
   const lines = body.split(/\r?\n/);
+  const xff = lines.filter(line => /^X-Forwarded-For:/i.test(line));
   check(res, {
     "country": () => route === "geoip" ? lines.includes("X-Country: FR") : !/^X-Country:/im.test(body),
     "client IP": () => lines.includes("X-Real-Ip: " + ip),
-    "forwarded chain": () => lines.includes("X-Forwarded-For: " + ip + ", 172.30.251.10"),
+    "single client IP in XFF": () => xff.length === 1 && xff[0] === "X-Forwarded-For: " + ip,
     "provider": () => lines.includes("X-Realip-Fixer-Provider: " + provider),
     "trusted": () => lines.includes("X-Realip-Fixer-Trusted: yes"),
     "no raw CDN headers or stale country": () =>

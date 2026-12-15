@@ -17,7 +17,7 @@ services:
         condition: service_healthy
     environment:
       SSL_CERT_DIR: /test-ca
-    image: traefik:v3.6.15
+    image: traefik:v3.7.20
     container_name: traefik
     restart: unless-stopped
     ports:

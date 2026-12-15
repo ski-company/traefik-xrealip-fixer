@@ -5,6 +5,7 @@ entryPoints:
   web:
     address: ":80"
     forwardedHeaders:
+      notAppendXForwardedFor: true
       trustedIPs: ["172.30.251.10/32"] # k6 only
 
 api:

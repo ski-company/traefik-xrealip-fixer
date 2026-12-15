@@ -57,7 +57,7 @@ http:
 - `X-Realip-Fixer-Provider`: `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country`: ISO country code from MaxMind GeoLite2 Country for the validated client IP, when available.
 
-To preserve only the value set by the plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) supports `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` in the static configuration. This applies to every route on the `web` entry point, including routes without this middleware. Traefik 3.6.15 lacks this option.
+To preserve only the value set by the plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) supports `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` in the static configuration. This applies to every route on the `web` entry point, including routes without this middleware.
 
 ### Response codes
 - 410 Gone for conflicting or duplicate CDN headers, unrecognized edges or an invalid viewer address from a verified edge.
@@ -110,7 +110,7 @@ docker compose -f docker-compose-test.yml down --volumes
 
 ## GitHub Actions and Mage
 
-Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and 60 k6 requests through Traefik.
+Install Go, Docker Compose and the [CI tools](.github/workflows/ci.yml). Run `mage` to reproduce the checks performed on every push and pull request. This runs gofmt in check mode, go vet, golangci-lint, race tests, govulncheck, compilation and integration tests. `mage integration` sends 60 k6 requests through Traefik 3.7.20 with `notAppendXForwardedFor: true` and verifies that plugin routes forward a single `X-Forwarded-For` header containing only the client IP.
 
 Tags and manual runs also execute `mage benchmark` for Go benchmarks and an 80-second load test. Use `mage -l` to list targets. Both Docker tests stop the test stack on exit. Mage publishes no host ports. For manual Docker Compose runs, set `TEST_HTTP_PORT` and `TEST_DASHBOARD_PORT` to change the default ports 80 and 8080.
 

@@ -57,7 +57,7 @@ http:
 - `X-Realip-Fixer-Provider` : `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country` : code ISO pays MaxMind GeoLite2 Country pour l’IP client validée, quand disponible.
 
-Pour conserver uniquement la valeur écrite par le plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) propose `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` dans la configuration statique. Ce réglage concerne toutes les routes du point d’entrée `web`, y compris celles sans ce middleware. Il est absent de Traefik 3.6.15.
+Pour conserver uniquement la valeur écrite par le plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) propose `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` dans la configuration statique. Ce réglage concerne toutes les routes du point d’entrée `web`, y compris celles sans ce middleware.
 
 ### Codes de réponse
 - 410 Gone si les en-têtes CDN sont contradictoires ou dupliqués, si le relais est inconnu ou si l’adresse du visiteur fournie par un relais validé est incorrecte.
@@ -110,7 +110,7 @@ docker compose -f docker-compose-test.yml down --volumes
 
 ## GitHub Actions et Mage
 
-Installer Go, Docker Compose et les [outils de la CI](.github/workflows/ci.yml). Lancer `mage` pour reproduire les contrôles de chaque push et pull request. Mage vérifie le formatage avec gofmt, lance go vet, golangci-lint, les tests avec détection des accès concurrents et govulncheck, puis compile le plugin et envoie 60 requêtes k6 à travers Traefik.
+Installer Go, Docker Compose et les [outils de la CI](.github/workflows/ci.yml). Lancer `mage` pour reproduire les contrôles de chaque push et pull request. Mage vérifie le formatage avec gofmt, lance go vet, golangci-lint, les tests avec détection des accès concurrents et govulncheck, puis compile le plugin. `mage integration` envoie 60 requêtes k6 via Traefik 3.7.20 avec `notAppendXForwardedFor: true` et vérifie que les routes utilisant le plugin transmettent un seul en-tête `X-Forwarded-For` contenant uniquement l’IP du client.
 
 Les tags et lancements manuels exécutent aussi `mage benchmark` pour les benchmarks Go et un test de charge de 80 s. Utiliser `mage -l` pour lister les cibles. Les deux tests Docker arrêtent le banc à la fin. Mage ne publie aucun port sur la machine hôte. Pour un lancement manuel avec Docker Compose, les variables `TEST_HTTP_PORT` et `TEST_DASHBOARD_PORT` permettent de changer les ports 80 et 8080.
 
