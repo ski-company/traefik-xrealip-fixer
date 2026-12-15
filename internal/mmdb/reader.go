@@ -120,9 +120,6 @@ func (r *Reader) hasCountry() bool {
 	return false
 }
 
-// Close is a no-op; the Reader holds no file handles.
-func (r *Reader) Close() error { return nil }
-
 // LookupCountryCode traverses the Patricia trie and returns the ISO 3166-1
 // alpha-2 country code for ip, or "" when the IP is not found.
 func (r *Reader) LookupCountryCode(ip net.IP) string {
