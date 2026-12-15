@@ -46,12 +46,13 @@ func New(ctx context.Context, next http.Handler, cfg *config.Config, name string
 		}
 		f.extra[p] = ranges
 	}
-	ttl := 12 * time.Hour
-	if cfg.RefreshInterval != "" {
-		ttl, err = time.ParseDuration(cfg.RefreshInterval)
-		if err != nil || ttl < time.Second || ttl >= maxAge {
-			return nil, fmt.Errorf("refreshInterval must be at least 1s and less than %s", maxAge)
-		}
+	interval := cfg.RefreshInterval
+	if interval == "" {
+		interval = config.DefaultRefreshInterval
+	}
+	ttl, err := time.ParseDuration(interval)
+	if err != nil || ttl < time.Second || ttl >= maxAge {
+		return nil, fmt.Errorf("refreshInterval must be at least 1s and less than %s", maxAge)
 	}
 	f.geoIP, err = newGeoIPCache(ctx, cfg)
 	if err != nil {

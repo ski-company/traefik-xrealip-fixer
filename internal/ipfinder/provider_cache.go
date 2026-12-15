@@ -159,9 +159,6 @@ const (
 )
 
 func (f *Ipfinder) checkEdge(p providers.Provider, ip netip.Addr, now time.Time) edgeStatus {
-	if !ip.IsValid() {
-		return edgeRejected
-	}
 	if contains(f.extra[p], ip) {
 		return edgeVerified
 	}

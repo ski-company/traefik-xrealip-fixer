@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -72,15 +73,9 @@ func ViewerIP(raw string) netip.Addr {
 }
 
 func validPort(s string) bool {
-	if len(s) == 0 || len(s) > 5 {
+	if len(s) > 5 {
 		return false
 	}
-	port := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-		port = port*10 + int(s[i]-'0')
-	}
-	return port > 0 && port <= 65535
+	port, err := strconv.ParseUint(s, 10, 16)
+	return err == nil && port > 0
 }

@@ -85,10 +85,8 @@ func TestInitialRetryWithoutAutoRefresh(t *testing.T) {
 	defer cancel()
 	var c rangeCache
 	var calls atomic.Int32
-	started := make(chan struct{})
 	fetch := func() ([]string, error) {
 		if calls.Add(1) == 1 {
-			close(started)
 			return nil, errors.New("offline")
 		}
 		return []string{"192.0.2.0/24"}, nil
@@ -96,25 +94,10 @@ func TestInitialRetryWithoutAutoRefresh(t *testing.T) {
 	// Seed a short backoff so the test exercises the real timer without a 5s wait.
 	c.refresh.backoff = 10 * time.Millisecond
 	c.run(ctx, "test", 50*time.Millisecond, false, fetch)
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("initial load never started")
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		c.mu.RLock()
-		ready := !c.updated.IsZero()
-		c.mu.RUnlock()
-		if ready {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("failed initial load was not retried")
-		}
-		time.Sleep(time.Millisecond)
-	}
 	waitForSubscriptions(t, &c.refresh, 0)
+	if c.updated.IsZero() {
+		t.Fatal("failed initial load was not retried")
+	}
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("expected one failure and one success, got %d calls", n)
 	}
@@ -131,21 +114,24 @@ func TestInitialRetryCancellation(t *testing.T) {
 	waitForSubscriptions(t, &j, 0)
 }
 
-func waitForSubscriptions(t *testing.T, j *refreshJob, want int) {
+func waitFor(t *testing.T, reason string, ready func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
-	for {
-		j.scheduleMu.Lock()
-		n, running := len(j.users), j.wake != nil
-		j.scheduleMu.Unlock()
-		if n == want && running == (want > 0) {
-			return
-		}
+	for !ready() {
 		if time.Now().After(deadline) {
-			t.Fatalf("got %d subscriptions, worker running=%t, want %d", n, running, want)
+			t.Fatal(reason)
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func waitForSubscriptions(t *testing.T, j *refreshJob, want int) {
+	t.Helper()
+	waitFor(t, fmt.Sprintf("expected %d subscriptions", want), func() bool {
+		j.scheduleMu.Lock()
+		defer j.scheduleMu.Unlock()
+		return len(j.users) == want && (j.wake != nil) == (want > 0)
+	})
 }
 
 func TestSharedInitialRetry(t *testing.T) {

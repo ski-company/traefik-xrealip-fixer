@@ -15,7 +15,7 @@ var Default = All
 
 // All checks the plugin and runs a short Traefik integration test.
 func All() error {
-	for _, task := range []func() error{InstallDeps, Lint, Test, Vuln, Build, Integration} {
+	for _, task := range []func() error{Lint, Test, Vuln, Build, Integration} {
 		if err := task(); err != nil {
 			return err
 		}
@@ -23,15 +23,12 @@ func All() error {
 	return nil
 }
 
-// InstallDeps downloads the Go module dependencies.
-func InstallDeps() error { return run("go", "mod", "download") }
-
 // Tidy syncs module dependencies.
 func Tidy() error { return run("go", "mod", "tidy") }
 
 // Fmt formats the plugin and Magefile locally.
 func Fmt() error {
-	return run("gofmt", "-w", "magefile.go", "traefik-xrealip-fixer.go", "internal", "traefik-test/geoip")
+	return run("gofmt", "-w", ".")
 }
 
 // Lint checks formatting without modifying the checkout.

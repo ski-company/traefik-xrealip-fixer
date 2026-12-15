@@ -67,17 +67,11 @@ type Config struct {
 
 // DownloadCountryDatabase fetches and extracts the GeoLite2 Country MMDB.
 func DownloadCountryDatabase(ctx context.Context, cfg Config) ([]byte, error) {
-	licenseKey := strings.TrimSpace(cfg.LicenseKey)
-	if licenseKey == "" {
+	if cfg.LicenseKey == "" {
 		return nil, errors.New("MaxMind GeoLite2 license key is required")
 	}
 
-	endpoint := strings.TrimSpace(cfg.DownloadURL)
-	if endpoint == "" {
-		endpoint = DefaultDownloadURL
-	}
-
-	downloadURL, err := countryDownloadURL(endpoint, licenseKey)
+	downloadURL, err := countryDownloadURL(cfg.DownloadURL, cfg.LicenseKey)
 	if err != nil {
 		return nil, err
 	}

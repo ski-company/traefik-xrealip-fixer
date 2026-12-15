@@ -63,38 +63,9 @@ To preserve only the value set by the plugin, [Traefik 3.7](https://doc.traefik.
 - 410 Gone for conflicting or duplicate CDN headers, unrecognized edges or an invalid viewer address from a verified edge.
 - 503 Service Unavailable for missing or expired CDN ranges outside the applicable startup window without a matching explicit CIDR.
 
-## Local Traefik example (excerpt)
-Static (`traefik-test/traefik.yml`) to enable local plugin:
-```yaml
-experimental:
-  localPlugins:
-    xrealip-fixer:
-      moduleName: github.com/ski-company/traefik-xrealip-fixer
-```
-Dynamic (`traefik-test/dynamic.yml`):
-```yaml
-http:
-  middlewares:
-    xrealip-fixer:
-      plugin:
-        xrealip-fixer:
-          startupMode: allowAll
-          autoRefresh: true
-          refreshInterval: 30m
-          directDepth: 1
-          trustedProxies: ["172.30.251.10/32"] # k6
-          geoLite2LicenseKey: ""
-          debug: false
-
-  routers:
-    whoami-router:
-      rule: Host(`whoami1.local`)
-      entryPoints: [web]
-      service: whoami-svc
-      middlewares: [xrealip-fixer]
-```
-
 ## Local tests
+
+The test stack uses Traefik’s [static configuration](traefik-test/traefik.yml) and [routes and middleware](traefik-test/dynamic.yml). `mage integration` uses fixed edges via `trustip` and works even when the CDN feeds are unavailable. The load test requires HTTPS access to Cloudflare and AWS. Before collecting samples, k6 verifies that Traefik recognizes an IPv4 and an IPv6 edge from each provider.
 
 The load test compares three routes to the same whoami backend. `baseline` bypasses the plugin, `plugin` resolves the IP and `geoip` adds the country. A Go server serves a synthetic MMDB over HTTPS without a MaxMind key. Measurements start only after `X-Country: FR` appears. Run `mage integration` to check HTTP 410 responses separately.
 

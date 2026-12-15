@@ -22,6 +22,7 @@ if (!smoke) {
 }
 
 export const options = {
+  setupTimeout: "90s",
   ...(smoke ? { vus: 1, iterations: 20 } : { stages: [
     { duration: "10s", target: 20 },
     { duration: "30s", target: 50 },
@@ -47,36 +48,68 @@ const scenarios = [
 // Keep the 40/30/20/10 traffic mix. Exercise both routers and address families.
 const mix = [0, 1, 0, 1, 2, 3, 2, 4, 5, 6];
 
-// Wait for a successful country lookup before collecting any latency samples.
-export function setup() {
-  for (const host of [...Object.values(hosts), "whoami2.local"]) {
-    let ready = false;
-    for (let i = 0; i < 30; i++) {
-      const res = http.get(base, {
-        headers: { Host: host, "X-Forwarded-For": "203.0.113.1" }, timeout: "2s", responseCallback: null,
-        tags: { phase: "startup" },
-      });
-      if (res.status === 200 && (host !== hosts.geoip || res.body.includes("X-Country: FR"))) {
-        ready = true;
-        break;
-      }
-      sleep(0.5);
-    }
-    if (!ready) throw new Error(host + " unavailable");
-  }
+function liveEdges() {
+  const feeds = http.batch([
+    "https://www.cloudflare.com/ips-v4",
+    "https://www.cloudflare.com/ips-v6",
+    "https://ip-ranges.amazonaws.com/ip-ranges.json",
+  ]);
+  if (feeds.some(r => r.status !== 200)) throw new Error("CDN feeds unavailable");
+  const aws = feeds[2].json();
+  const origin = entry => entry.service === "CLOUDFRONT_ORIGIN_FACING";
+  const prefixes = [feeds[0].body.trim(), feeds[1].body.trim(),
+    aws.prefixes.find(origin).ip_prefix, aws.ipv6_prefixes.find(origin).ipv6_prefix];
+  return prefixes.map(prefix => prefix.split("/")[0]);
 }
 
-export default function () {
+function headersFor({provider, ip, edge}, host) {
+  const headers = {
+    Host: host,
+    "X-Forwarded-For": "203.0.113.99, " + (edge || ip),
+    "X-Country": "stale",
+  };
+  if (provider === "cloudflare" || provider === "conflict") headers["CF-Connecting-IP"] = ip;
+  if (provider === "cloudfront" || provider === "conflict") headers["CloudFront-Viewer-Address"] = ip + ":443";
+  return headers;
+}
+
+function waitFor(host, sample) {
+  for (let i = 0; i < 30; i++) {
+    const res = http.get(base, {
+      headers: headersFor(sample, host), timeout: "2s", responseCallback: null,
+      tags: { phase: "startup" },
+    });
+    if (res.status === 200 && (host !== hosts.geoip || res.body.includes("X-Country: FR")) &&
+        (!sample.edge || res.body.includes("X-Realip-Fixer-Provider: " + sample.provider))) return;
+    sleep(0.5);
+  }
+  throw new Error(host + " unavailable for " + sample.provider + " " + sample.edge);
+}
+
+export function setup() {
+  for (const host of [...Object.values(hosts), "whoami2.local"]) waitFor(host, scenarios[0]);
+  if (!smoke) {
+    // Probe each family through Traefik before collecting latency samples.
+    const edges = liveEdges();
+    scenarios.filter(s => s.edge && s.provider !== "conflict").forEach((sample, i) => {
+      sample.edge = edges[i];
+      waitFor(hosts.plugin, sample);
+    });
+  }
+  return scenarios;
+}
+
+export default function (samples) {
   const idx = __VU + __ITER;
   if (smoke) {
-    request(scenarios[mix[idx % mix.length]], "plugin", Math.floor(idx / mix.length) % 2 ? hosts.plugin : "whoami2.local");
-    request(scenarios[mix[idx % mix.length]], "geoip", hosts.geoip);
-    request(scenarios[idx % 6], "baseline", hosts.baseline);
+    request(samples[mix[idx % mix.length]], "plugin", Math.floor(idx / mix.length) % 2 ? hosts.plugin : "whoami2.local");
+    request(samples[mix[idx % mix.length]], "geoip", hosts.geoip);
+    request(samples[idx % 6], "baseline", hosts.baseline);
     return;
   }
   // Rotate order to spread connection reuse and scheduling effects evenly.
   // Exclude conflicts: only the baseline would contact the backend.
-  const sample = scenarios[mix[idx % (mix.length - 1)]];
+  const sample = samples[mix[idx % (mix.length - 1)]];
   for (let i = 0; i < routes.length; i++) {
     const route = routes[(idx + i) % routes.length];
     request(sample, route, hosts[route]);
@@ -85,16 +118,8 @@ export default function () {
 
 function request({provider, ip, edge}, route, host) {
   const reject = provider === "conflict";
-  const headers = {
-    Host: host,
-    "X-Forwarded-For": "203.0.113.99, " + (edge || ip),
-    "X-Country": "stale",
-  };
-  if (provider === "cloudflare" || reject) headers["CF-Connecting-IP"] = ip;
-  if (provider === "cloudfront" || reject) headers["CloudFront-Viewer-Address"] = ip + ":443";
-
   const res = http.get(base, {
-    headers,
+    headers: headersFor({provider, ip, edge}, host),
     tags: { provider, phase: "test", route },
     responseCallback: reject ? rejected : success,
   });

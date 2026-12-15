@@ -13,18 +13,24 @@ import (
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
-func TestForwarding(t *testing.T) {
+func offlineFinder(t *testing.T, cfg *config.Config, next http.Handler) *Ipfinder {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Use only local test data.
+	cancel() // Suppress background downloads.
+	f, err := New(ctx, next, cfg, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestForwarding(t *testing.T) {
 	cfg := config.CreateConfig()
 	cfg.DirectDepth = 2
 	cfg.TrustedProxies = []string{"192.0.2.0/26"}
 	cfg.TrustIP = map[string][]string{"cloudflare": {"198.51.100.11/32"}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
-	f, err := New(ctx, next, cfg, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := offlineFinder(t, cfg, next)
 	for c, networks := range map[*rangeCache][]string{
 		&cf4: {"192.0.2.64/26"},
 		&cf6: {"2001:db8:1::/48"},
@@ -197,8 +203,6 @@ func TestInitialWindowLimits(t *testing.T) {
 }
 
 func TestStartupMode(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Exercise both policies against the same pending list without network I/O.
 	cfg := config.CreateConfig()
 	if cfg.StartupMode != "allowAll" {
 		t.Fatal(cfg.StartupMode)
@@ -209,10 +213,7 @@ func TestStartupMode(t *testing.T) {
 	defer func() { cfn.openUntil = time.Time{} }()
 	for _, mode := range []string{"allowAll", "denyAll", ""} {
 		cfg.StartupMode = mode
-		f, err := New(ctx, next, cfg, "test")
-		if err != nil {
-			t.Fatal(err)
-		}
+		f := offlineFinder(t, cfg, next)
 		for _, peer := range []string{"192.0.2.1:443", "[2001:db8::1]:443", "198.51.100.1:443", "direct"} {
 			req := httptest.NewRequest("GET", "/", nil)
 			req.RemoteAddr = peer
@@ -240,21 +241,16 @@ func TestStartupMode(t *testing.T) {
 		}
 	}
 	cfg.StartupMode = "invalid"
-	if _, err := New(ctx, next, cfg, "test"); err == nil {
+	if _, err := New(context.Background(), next, cfg, "test"); err == nil {
 		t.Fatal("invalid mode accepted")
 	}
 }
 
 func TestCDNHeaders(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	cfg := config.CreateConfig()
 	cfg.TrustIP = map[string][]string{"cloudflare": {"192.0.2.0/24"}, "cloudfront": {"192.0.2.0/24"}}
 	called := false
-	f, err := New(ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }), cfg, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := offlineFinder(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
 	for _, tc := range []struct {
 		name    string
 		cf, aws []string

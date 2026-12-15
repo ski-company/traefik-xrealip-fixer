@@ -109,3 +109,37 @@ func TestCountryPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRecord(t *testing.T) {
+	for _, tc := range []struct {
+		bits        uint32
+		data        []byte
+		left, right uint32
+	}{
+		{24, []byte{1, 2, 3, 4, 5, 6}, 0x010203, 0x040506},
+		{28, []byte{1, 2, 3, 0xab, 4, 5, 6}, 0xa010203, 0xb040506},
+		{32, []byte{1, 2, 3, 4, 5, 6, 7, 8}, 0x01020304, 0x05060708},
+	} {
+		r := Reader{data: tc.data, nodeCount: 1, recordBits: tc.bits, nodeBytes: tc.bits / 4}
+		for bit, want := range []uint32{tc.left, tc.right} {
+			if got := r.readRecord(0, byte(bit)); got != want {
+				t.Errorf("%d bits, branch %d: got %#x, want %#x", tc.bits, bit, got, want)
+			}
+		}
+	}
+}
+
+func TestScalarPointers(t *testing.T) {
+	data := []byte{0x20, 4, 0x20, 7, 0x42, 'F', 'R', 0xa1, 24}
+	text, next, err := readString(data, 0)
+	if err != nil || text != "FR" || next != 2 {
+		t.Fatal(text, next, err)
+	}
+	number, next, err := readUint32(data, next)
+	if err != nil || number != 24 || next != 4 {
+		t.Fatal(number, next, err)
+	}
+	if _, _, err := readString([]byte{0x20, 2, 0x20, 4, 0x41, 'A'}, 0); err == nil {
+		t.Fatal("nested pointer accepted")
+	}
+}

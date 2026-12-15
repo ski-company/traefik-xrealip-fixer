@@ -20,26 +20,18 @@ func TestGeoCacheIsolation(t *testing.T) {
 		return g
 	}
 	first := get("one")
-	if first == nil || get("") != nil || get("two") == first || get("one") != first {
+	if first == nil || get("") != nil || get("two") == first || get(" one ") != first {
 		t.Fatal("cache isolation failed")
 	}
 	if _, err := newGeoIPCache(ctx, &config.Config{GeoLite2LicenseKey: "one", GeoLite2DownloadURL: "http://example.invalid"}); err == nil {
 		t.Fatal("accepted HTTP")
 	}
 	cancel()
-	deadline := time.Now().Add(time.Second)
-	for {
+	waitFor(t, "expected len(geoCaches) == 0", func() bool {
 		geoMu.Lock()
-		remaining := len(geoCaches)
-		geoMu.Unlock()
-		if remaining == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("unused caches retained")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer geoMu.Unlock()
+		return len(geoCaches) == 0
+	})
 }
 
 func TestGeoDownloadLifetime(t *testing.T) {
@@ -57,19 +49,11 @@ func TestGeoDownloadLifetime(t *testing.T) {
 		t.Fatal("expected shared cache")
 	}
 	stopFirst()
-	deadline := time.Now().Add(time.Second)
-	for {
+	waitFor(t, "expected cache.users == 1", func() bool {
 		geoMu.Lock()
-		users := cache.users
-		geoMu.Unlock()
-		if users == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("first router still registered")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer geoMu.Unlock()
+		return cache.users == 1
+	})
 	if cache.downloadCtx.Err() != nil {
 		t.Fatal("second router lost its download")
 	}

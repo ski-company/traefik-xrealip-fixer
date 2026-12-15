@@ -18,9 +18,12 @@ func TestCountryArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ip := range []string{"203.0.113.1", "2001:db8::1"} {
-		if got := reader.LookupCountryCode(net.ParseIP(ip)); got != "FR" {
-			t.Errorf("%s: expected FR, got %q", ip, got)
+	for ip, want := range map[string]string{
+		"203.0.113.1": "FR", "2001:db8::1": "FR",
+		"192.0.2.10": "US", "198.51.100.20": "US", "2001:db8:1::10": "US",
+	} {
+		if got := reader.LookupCountryCode(net.ParseIP(ip)); got != want {
+			t.Errorf("%s: expected %s, got %q", ip, want, got)
 		}
 	}
 }

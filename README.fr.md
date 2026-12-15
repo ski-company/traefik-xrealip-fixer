@@ -63,38 +63,9 @@ Pour conserver uniquement la valeur écrite par le plugin, [Traefik 3.7](https:/
 - 410 Gone si les en-têtes CDN sont contradictoires ou dupliqués, si le relais est inconnu ou si l’adresse du visiteur fournie par un relais validé est incorrecte.
 - 503 Service Unavailable si les plages du CDN sont indisponibles ou expirées après la fenêtre applicable et qu’aucun CIDR explicite ne correspond.
 
-## Exemple Traefik local (extrait)
-Static (`traefik-test/traefik.yml`) pour activer le plugin local :
-```yaml
-experimental:
-  localPlugins:
-    xrealip-fixer:
-      moduleName: github.com/ski-company/traefik-xrealip-fixer
-```
-Dynamic (`traefik-test/dynamic.yml`) :
-```yaml
-http:
-  middlewares:
-    xrealip-fixer:
-      plugin:
-        xrealip-fixer:
-          startupMode: allowAll
-          autoRefresh: true
-          refreshInterval: 30m
-          directDepth: 1
-          trustedProxies: ["172.30.251.10/32"] # k6
-          geoLite2LicenseKey: ""
-          debug: false
-
-  routers:
-    whoami-router:
-      rule: Host(`whoami1.local`)
-      entryPoints: [web]
-      service: whoami-svc
-      middlewares: [xrealip-fixer]
-```
-
 ## Tests locaux
+
+Le banc utilise la [configuration statique](traefik-test/traefik.yml) et les [routes et middlewares](traefik-test/dynamic.yml) de Traefik. `mage integration` utilise des relais fixes via `trustip` et fonctionne même si les listes CDN sont indisponibles. Le test de charge nécessite un accès HTTPS à Cloudflare et AWS. Avant les mesures, k6 vérifie que Traefik reconnaît un relais IPv4 et un relais IPv6 de chaque fournisseur.
 
 Le test de charge compare trois routes vers le même service whoami. `baseline` contourne le plugin, `plugin` résout l’IP et `geoip` ajoute le pays. Un serveur Go sert une base MMDB synthétique en HTTPS, sans clé MaxMind. Le test attend `X-Country: FR` avant les mesures. Les rejets HTTP 410 sont vérifiés séparément par `mage integration`.
 

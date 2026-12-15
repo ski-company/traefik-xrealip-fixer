@@ -201,7 +201,7 @@ func (r *Reader) readRecord(n uint32, bit byte) uint32 {
 	return r.nodeCount
 }
 
-// parseMetadata scans the metadata bytes for the three fields we need.
+// parseMetadata scans the metadata bytes for the four fields we need.
 func parseMetadata(meta []byte) (mmdbMeta, error) {
 	var result mmdbMeta
 
@@ -218,7 +218,7 @@ func parseMetadata(meta []byte) (mmdbMeta, error) {
 	}
 
 	for i := 0; i < count; i++ {
-		key, next, err := readString(meta, offset, meta, 0)
+		key, next, err := readString(meta, offset)
 		if err != nil {
 			return result, err
 		}
@@ -226,58 +226,27 @@ func parseMetadata(meta []byte) (mmdbMeta, error) {
 
 		switch key {
 		case "database_type":
-			result.databaseType, offset, err = readString(meta, offset, meta, 0)
-			if err != nil {
-				return result, err
-			}
+			result.databaseType, offset, err = readString(meta, offset)
 		case "node_count":
-			v, next, err := readUint32(meta, offset, meta, 0)
-			if err != nil {
-				return result, err
-			}
-			result.nodeCount = v
-			offset = next
+			result.nodeCount, offset, err = readUint32(meta, offset)
 		case "record_size":
-			v, next, err := readUint32(meta, offset, meta, 0)
-			if err != nil {
-				return result, err
-			}
-			result.recordSize = v
-			offset = next
+			result.recordSize, offset, err = readUint32(meta, offset)
 		case "ip_version":
-			v, next, err := readUint32(meta, offset, meta, 0)
-			if err != nil {
-				return result, err
-			}
-			result.ipVersion = v
-			offset = next
+			result.ipVersion, offset, err = readUint32(meta, offset)
 		default:
 			offset, err = skipValue(meta, offset, 0)
-			if err != nil {
-				return result, err
-			}
+		}
+		if err != nil {
+			return result, err
 		}
 	}
 
 	return result, nil
 }
 
-// MMDB permits a single pointer to a map, never a pointer to a pointer.
-// Resolve it without recursion. Only small country records are supported.
 func mapHeader(section []byte, offset int) (int, int) {
-	kind, low, next, err := readCtrl(section, offset)
-	if err == nil && kind == mmdbTypePointer {
-		target, _, e := ptrTarget(section, low, next)
-		if e != nil {
-			return 0, 0
-		}
-		kind, low, next, err = readCtrl(section, target)
-	}
-	if err != nil || kind != mmdbTypeMap {
-		return 0, 0
-	}
-	count, start, err := readSize(section, low, next)
-	if err != nil || count > 1024 {
+	kind, count, start, _, err := readValue(section, offset)
+	if err != nil || kind != mmdbTypeMap || count > 1024 {
 		return 0, 0
 	}
 	return count, start
@@ -290,7 +259,7 @@ func decodeCountry(section []byte, offset int) string {
 	var registered, represented string
 	count, offset := mapHeader(section, offset)
 	for i := 0; i < count; i++ {
-		key, next, err := readString(section, offset, section, 0)
+		key, next, err := readString(section, offset)
 		if err != nil {
 			return ""
 		}
@@ -319,14 +288,14 @@ func decodeCountry(section []byte, offset int) string {
 func findISOCode(section []byte, offset int) string {
 	count, offset := mapHeader(section, offset)
 	for i := 0; i < count; i++ {
-		key, next, err := readString(section, offset, section, 0)
+		key, next, err := readString(section, offset)
 		if err != nil {
 			return ""
 		}
 		offset = next
 
 		if key == "iso_code" {
-			code, _, err := readString(section, offset, section, 0)
+			code, _, err := readString(section, offset)
 			if err != nil {
 				return ""
 			}

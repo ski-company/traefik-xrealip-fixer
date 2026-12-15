@@ -19,9 +19,9 @@ func (feedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestFetch(t *testing.T) {
-	previous := httpClient
-	httpClient = &http.Client{Transport: feedTransport{}}
-	defer func() { httpClient = previous }()
+	previous := http.DefaultTransport
+	http.DefaultTransport = feedTransport{}
+	defer func() { http.DefaultTransport = previous }()
 	for family, want := range map[string][]string{
 		"v4": {"192.0.2.0/24", "198.51.100.0/24"},
 		"v6": {"2001:db8::/32"},

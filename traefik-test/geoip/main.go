@@ -66,20 +66,29 @@ func countryArchive() []byte {
 	// addresses start with 001 and take a separate 45-bit branch.
 	const ipv4End = 96 + 24
 	const nodes = ipv4End + 45
+	const record = "\xe1\x47country\xe1\x48iso_code\x42"
+	const other = nodes + 16 + len(record) + 2
 	var db bytes.Buffer
 	for i := 0; i < nodes; i++ {
 		child := byte(i + 1)
 		if i == ipv4End-1 || i == nodes-1 {
 			child = nodes + 16 // First record after the MMDB separator.
 		}
-		right := child
+		left, right := child, child
+		// Separate test visitors (203.x and 2001:db8::) from the static CDN edges.
+		if i == 96+4 {
+			left = byte(other)
+		}
+		if i == nodes-1 {
+			right = byte(other)
+		}
 		if i == 2 {
 			right = ipv4End
 		}
-		db.Write([]byte{0, 0, child, 0, 0, right})
+		db.Write([]byte{0, 0, left, 0, 0, right})
 	}
 	db.Write(make([]byte, 16))
-	db.WriteString("\xe1\x47country\xe1\x48iso_code\x42FR")
+	db.WriteString(record + "FR" + record + "US")
 	db.WriteString("\xab\xcd\xefMaxMind.com\xe4\x4ddatabase_type\x50GeoLite2-Country")
 	db.WriteString("\x4anode_count\xc1")
 	db.WriteByte(nodes)

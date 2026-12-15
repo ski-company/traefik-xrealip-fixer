@@ -1,34 +1,17 @@
 package cloudflare
 
 import (
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
-	"time"
+
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
 const ClientIPHeaderName = "CF-Connecting-IP"
 
-var httpClient = &http.Client{Timeout: 10 * time.Second}
-
-// Fetch keeps the two independently published address families separate.
 func Fetch(family string) ([]string, error) {
-	resp, err := httpClient.Get("https://www.cloudflare.com/ips-" + family)
+	body, err := providers.Download("https://www.cloudflare.com/ips-"+family, 1<<20)
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	const limit = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > limit {
-		return nil, fmt.Errorf("oversized Cloudflare list")
 	}
 	// The cache validates the address family while parsing each prefix.
 	return strings.Split(strings.TrimSpace(string(body)), "\n"), nil

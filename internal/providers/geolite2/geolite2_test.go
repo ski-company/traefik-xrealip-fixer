@@ -172,7 +172,7 @@ func TestCancelActiveDownload(t *testing.T) {
 	previous := httpClient
 	httpClient = &client
 	defer func() { httpClient = previous }()
-	if _, err := DownloadCountryDatabase(ctx, Config{LicenseKey: "test"}); err == nil {
+	if _, err := DownloadCountryDatabase(ctx, Config{LicenseKey: "test", DownloadURL: DefaultDownloadURL}); err == nil {
 		t.Fatal("cancelled download succeeded")
 	}
 }

@@ -179,78 +179,56 @@ func skipValue(data []byte, offset int, depth int) (int, error) {
 	}
 }
 
-// readString decodes the string at data[offset], following pointers into section.
-// Returns the string and the offset after the value/pointer bytes in data.
-func readString(data []byte, offset int, section []byte, depth int) (string, int, error) {
-	if depth > 1 {
-		return "", offset, errors.New("mmdb: readString depth limit exceeded")
-	}
-	typeCode, low5, offset, err := readCtrl(data, offset)
-	if err != nil {
-		return "", offset, err
-	}
-	if typeCode == mmdbTypePointer {
-		target, next, err := ptrTarget(data, low5, offset)
+// readValue follows at most one pointer. For a pointer, resume is the
+// offset just past the pointer in the original stream, otherwise zero.
+func readValue(data []byte, offset int) (kind, size, start, resume int, err error) {
+	kind, low, next, err := readCtrl(data, offset)
+	if err == nil && kind == mmdbTypePointer {
+		var target int
+		target, resume, err = ptrTarget(data, low, next)
 		if err != nil {
-			return "", next, err
+			return
 		}
-		if target >= len(section) {
-			return "", next, fmt.Errorf("mmdb: string pointer %d out of bounds (len %d)", target, len(section))
+		kind, low, next, err = readCtrl(data, target)
+	}
+	if err == nil {
+		if kind == mmdbTypePointer {
+			err = errors.New("mmdb: nested pointer")
+			return
 		}
-		s, _, err := readString(section, target, section, depth+1)
-		return s, next, err // advance past pointer bytes in data, not in section
+		size, start, err = readSize(data, low, next)
 	}
-	if typeCode != mmdbTypeString {
-		return "", offset, fmt.Errorf("mmdb: expected string type, got %d", typeCode)
-	}
-	size, offset, err := readSize(data, low5, offset)
-	if err != nil {
-		return "", offset, err
-	}
-	end := offset + size
-	if size > 4096 || end > len(data) {
-		return "", offset, errors.New("mmdb: string payload out of bounds")
-	}
-	return string(data[offset:end]), end, nil
+	return
 }
 
-// readUint32 decodes the uint value at data[offset], following pointers into section.
-func readUint32(data []byte, offset int, section []byte, depth int) (uint32, int, error) {
-	if depth > 1 {
-		return 0, offset, errors.New("mmdb: readUint32 depth limit exceeded")
+func readString(data []byte, offset int) (string, int, error) {
+	kind, size, start, resume, err := readValue(data, offset)
+	if err != nil {
+		return "", offset, err
 	}
-	typeCode, low5, offset, err := readCtrl(data, offset)
+	if kind != mmdbTypeString || size > 4096 || size > len(data)-start {
+		return "", offset, errors.New("mmdb: invalid string")
+	}
+	if resume == 0 {
+		resume = start + size
+	}
+	return string(data[start : start+size]), resume, nil
+}
+
+func readUint32(data []byte, offset int) (uint32, int, error) {
+	kind, size, start, resume, err := readValue(data, offset)
 	if err != nil {
 		return 0, offset, err
 	}
-	if typeCode == mmdbTypePointer {
-		target, next, err := ptrTarget(data, low5, offset)
-		if err != nil {
-			return 0, next, err
-		}
-		if target >= len(section) {
-			return 0, next, fmt.Errorf("mmdb: uint32 pointer %d out of bounds", target)
-		}
-		v, _, err := readUint32(section, target, section, depth+1)
-		return v, next, err
+	if (kind != mmdbTypeUint16 && kind != mmdbTypeUint32) || size > 4 || size > len(data)-start {
+		return 0, offset, errors.New("mmdb: invalid uint")
 	}
-	if typeCode != mmdbTypeUint16 && typeCode != mmdbTypeUint32 {
-		return 0, offset, fmt.Errorf("mmdb: expected uint type, got %d", typeCode)
-	}
-	size, offset, err := readSize(data, low5, offset)
-	if err != nil {
-		return 0, offset, err
-	}
-	if size > 4 {
-		return 0, offset, fmt.Errorf("mmdb: uint size %d exceeds 4 bytes", size)
-	}
-	end := offset + size
-	if end > len(data) {
-		return 0, offset, errors.New("mmdb: uint payload out of bounds")
+	if resume == 0 {
+		resume = start + size
 	}
 	var v uint32
-	for i := offset; i < end; i++ {
-		v = (v << 8) | uint32(data[i])
+	for _, b := range data[start : start+size] {
+		v = v<<8 | uint32(b)
 	}
-	return v, end, nil
+	return v, resume, nil
 }

@@ -3,32 +3,17 @@ package cloudfront
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
-	"time"
+
+	"github.com/ski-company/traefik-xrealip-fixer/internal/providers"
 )
 
 const ClientIPHeaderName = "Cloudfront-Viewer-Address"
 
-var httpClient = &http.Client{Timeout: 10 * time.Second}
-
 func Fetch() ([]string, error) {
-	resp, err := httpClient.Get("https://ip-ranges.amazonaws.com/ip-ranges.json")
+	body, err := providers.Download("https://ip-ranges.amazonaws.com/ip-ranges.json", 8<<20)
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	const limit = 8 << 20 // AWS publishes all services in this file.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > limit {
-		return nil, fmt.Errorf("CloudFront list too large")
 	}
 	return parse(body)
 }

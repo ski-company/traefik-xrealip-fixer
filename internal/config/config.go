@@ -1,8 +1,9 @@
 package config
 
 const (
-	StartupAllowAll = "allowAll"
-	StartupDenyAll  = "denyAll"
+	DefaultRefreshInterval = "12h"
+	StartupAllowAll        = "allowAll"
+	StartupDenyAll         = "denyAll"
 )
 
 // Config holds the plugin configuration.
@@ -21,13 +22,9 @@ type Config struct {
 // CreateConfig creates the default plugin configuration.
 func CreateConfig() *Config {
 	return &Config{
-		StartupMode:         StartupAllowAll,
-		TrustIP:             make(map[string][]string),
-		AutoRefresh:         true,
-		RefreshInterval:     "12h",
-		DirectDepth:         0,
-		GeoLite2LicenseKey:  "",
-		GeoLite2DownloadURL: "",
-		Debug:               false,
+		StartupMode:     StartupAllowAll,
+		TrustIP:         make(map[string][]string),
+		AutoRefresh:     true,
+		RefreshInterval: DefaultRefreshInterval,
 	}
 }
