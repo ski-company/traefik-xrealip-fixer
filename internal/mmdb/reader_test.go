@@ -13,7 +13,7 @@ func testDB(bits, version byte) []byte {
 	data[5] = 1
 	data = append(data, []byte("\xe1\x47country\xe1\x48iso_code\x42FR")...)
 	data = append(data, metadataMarker...)
-	data = append(data, []byte("\xe3\x4anode_count\xc4\x00\x00\x00\x01\x4brecord_size\xa1")...)
+	data = append(data, []byte("\xe4\x4ddatabase_type\x50GeoLite2-Country\x4anode_count\xc4\x00\x00\x00\x01\x4brecord_size\xa1")...)
 	data = append(data, bits)
 	data = append(data, []byte("\x4aip_version\xa1")...)
 	return append(data, version)
@@ -30,6 +30,30 @@ func TestLookup(t *testing.T) {
 		}
 	}
 }
+func TestCountryValidation(t *testing.T) {
+	valid := testDB(24, 4)
+	replace := func(from, to string) []byte {
+		return bytes.Replace(valid, []byte(from), []byte(to), 1)
+	}
+	for name, data := range map[string][]byte{
+		"missing edition":    replace("database_type", "unknown_field"),
+		"wrong edition":      replace("GeoLite2-Country", "GeoLite2-Invalid"),
+		"invalid code":       replace("FR", "??"),
+		"unreachable record": replace("\x00\x00\x11", "\x00\x00\x01"),
+		"out of range":       replace("\x00\x00\x11", "\xff\xff\xff"),
+		"cycle":              append(make([]byte, 6), valid[6:]...),
+	} {
+		if _, err := Open(data); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	right := testDB(24, 4)
+	right[2], right[5] = 1, 17
+	if _, err := Open(right); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInvalidMetadata(t *testing.T) {
 	overflow := testDB(24, 4)
 	i := bytes.Index(overflow, []byte("node_count")) + len("node_count") + 1

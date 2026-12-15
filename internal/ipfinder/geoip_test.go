@@ -2,9 +2,11 @@ package ipfinder
 
 import (
 	"context"
-	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
 	"testing"
 	"time"
+
+	"github.com/ski-company/traefik-xrealip-fixer/internal/config"
+	"github.com/ski-company/traefik-xrealip-fixer/internal/mmdb"
 )
 
 func TestGeoCacheIsolation(t *testing.T) {
@@ -79,5 +81,13 @@ func TestGeoDownloadLifetime(t *testing.T) {
 	}
 	if _, retry := cache.refresh.attempt("GeoLite2", time.Hour, cache.load); retry || !cache.refresh.lastSuccess.IsZero() {
 		t.Fatal("cancelled download scheduled a retry or counted as a success")
+	}
+}
+
+func TestInvalidGeoUpdateRetainsReader(t *testing.T) {
+	current := &mmdb.Reader{}
+	cache := &geoIPCache{reader: current}
+	if err := cache.publish([]byte("invalid")); err == nil || cache.reader != current {
+		t.Fatal("invalid update replaced the active reader")
 	}
 }

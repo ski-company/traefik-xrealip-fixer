@@ -70,6 +70,10 @@ func (g *geoIPCache) load() error {
 	if err != nil {
 		return err
 	}
+	return g.publish(data)
+}
+
+func (g *geoIPCache) publish(data []byte) error {
 	reader, err := mmdb.Open(data)
 	if err != nil {
 		return err

@@ -23,11 +23,12 @@ type Reader struct {
 	ipv4Start  uint32 // starting tree node for IPv4 in IPv6 databases
 }
 
-// mmdbMeta holds the three fields we need from the metadata map.
+// mmdbMeta holds the fields we need from the metadata map.
 type mmdbMeta struct {
-	nodeCount  uint32
-	recordSize uint32
-	ipVersion  uint32
+	databaseType string
+	nodeCount    uint32
+	recordSize   uint32
+	ipVersion    uint32
 }
 
 // Open parses an in-memory MaxMind DB binary and returns a Reader.
@@ -41,6 +42,9 @@ func Open(data []byte) (*Reader, error) {
 	meta, err := parseMetadata(data[idx+len(marker):])
 	if err != nil {
 		return nil, err
+	}
+	if meta.databaseType != "GeoLite2-Country" && meta.databaseType != "GeoIP2-Country" {
+		return nil, errors.New("mmdb: expected GeoLite2-Country or GeoIP2-Country")
 	}
 	if meta.nodeCount == 0 || (meta.ipVersion != 4 && meta.ipVersion != 6) {
 		return nil, errors.New("mmdb: invalid node count or IP version")
@@ -81,7 +85,39 @@ func Open(data []byte) (*Reader, error) {
 		r.ipv4Start = node
 	}
 
+	if !r.hasCountry() {
+		return nil, errors.New("mmdb: no readable country in search tree sample")
+	}
 	return r, nil
+}
+
+// Check reachable records once at load time. Bound both the search depth
+// and total work, even for an empty tree or cyclic node references.
+func (r *Reader) hasCountry() bool {
+	type branch struct {
+		node  uint32
+		depth int
+	}
+	maxDepth := 32
+	if r.ipVersion == 6 {
+		maxDepth = 128
+	}
+	stack := []branch{{}}
+	for visited := 0; len(stack) > 0 && visited < 1024; visited++ {
+		last := len(stack) - 1
+		b := stack[last]
+		stack = stack[:last]
+		if b.node >= r.nodeCount {
+			if r.countryAt(b.node) != "" {
+				return true
+			}
+			continue
+		}
+		if b.depth < maxDepth {
+			stack = append(stack, branch{r.readRecord(b.node, 1), b.depth + 1}, branch{r.readRecord(b.node, 0), b.depth + 1})
+		}
+	}
+	return false
 }
 
 // Close is a no-op; the Reader holds no file handles.
@@ -114,6 +150,10 @@ func (r *Reader) LookupCountryCode(ip net.IP) string {
 		node = r.readRecord(node, bit)
 	}
 
+	return r.countryAt(node)
+}
+
+func (r *Reader) countryAt(node uint32) string {
 	// node == nodeCount → IP not in database
 	if node <= r.nodeCount {
 		return ""
@@ -188,6 +228,11 @@ func parseMetadata(meta []byte) (mmdbMeta, error) {
 		offset = next
 
 		switch key {
+		case "database_type":
+			result.databaseType, offset, err = readString(meta, offset, meta, 0)
+			if err != nil {
+				return result, err
+			}
 		case "node_count":
 			v, next, err := readUint32(meta, offset, meta, 0)
 			if err != nil {
