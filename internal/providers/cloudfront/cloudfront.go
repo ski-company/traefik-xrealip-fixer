@@ -13,7 +13,7 @@ const ClientIPHeaderName = "Cloudfront-Viewer-Address"
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
 func Fetch() ([]string, error) {
-	resp, err := httpClient.Get("https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips")
+	resp, err := httpClient.Get("https://ip-ranges.amazonaws.com/ip-ranges.json")
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +21,7 @@ func Fetch() ([]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	const limit = 1 << 20
+	const limit = 8 << 20 // AWS publishes all services in this file.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
@@ -32,15 +32,38 @@ func Fetch() ([]string, error) {
 	return parse(body)
 }
 
+type awsPrefix struct {
+	Service string `json:"service"`
+	IPv4    string `json:"ip_prefix"`
+	IPv6    string `json:"ipv6_prefix"`
+}
+
+type awsRanges struct {
+	IPv4 []awsPrefix `json:"prefixes"`
+	IPv6 []awsPrefix `json:"ipv6_prefixes"`
+}
+
 func parse(body []byte) ([]string, error) {
-	var data map[string][]string
+	var data awsRanges
 	if err := json.Unmarshal(body, &data); err != nil {
 		return nil, err
 	}
-	global := data["CLOUDFRONT_GLOBAL_IP_LIST"]
-	regional := data["CLOUDFRONT_REGIONAL_EDGE_IP_LIST"]
-	if len(global) == 0 || len(regional) == 0 {
-		return nil, fmt.Errorf("incomplete CloudFront list")
+	// Only servers that connect to origins may supply the viewer address.
+	const origin = "CLOUDFRONT_ORIGIN_FACING"
+	var ranges []string
+	for _, entry := range data.IPv4 {
+		if entry.Service == origin {
+			ranges = append(ranges, entry.IPv4)
+		}
 	}
-	return append(global, regional...), nil
+	v4Count := len(ranges)
+	for _, entry := range data.IPv6 {
+		if entry.Service == origin {
+			ranges = append(ranges, entry.IPv6)
+		}
+	}
+	if v4Count == 0 || len(ranges) == v4Count {
+		return nil, fmt.Errorf("incomplete CloudFront origin ranges")
+	}
+	return ranges, nil
 }

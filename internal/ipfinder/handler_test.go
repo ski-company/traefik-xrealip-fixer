@@ -25,9 +25,13 @@ func TestForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for c, network := range map[*rangeCache]string{&cf4: "192.0.2.64/26", &cf6: "2001:db8:1::/48", &cfn: "198.51.100.128/25"} {
+	for c, networks := range map[*rangeCache][]string{
+		&cf4: {"192.0.2.64/26"},
+		&cf6: {"2001:db8:1::/48"},
+		&cfn: {"198.51.100.128/25", "2001:db8:2::/48"},
+	} {
 		cache := c
-		if err := cache.publish([]string{network}, time.Now()); err != nil {
+		if err := cache.publish(networks, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { cache.mu.Lock(); cache.ranges = nil; cache.updated = time.Time{}; cache.mu.Unlock() })
@@ -44,6 +48,8 @@ func TestForwarding(t *testing.T) {
 		{"custom", "198.51.100.11", "", "CF-Connecting-IP", "203.0.113.15", "cloudflare", 204},
 		{"cf4", "192.0.2.1", "192.0.2.65", "CF-Connecting-IP", "203.0.113.15", "cloudflare", 204},
 		{"cf6", "192.0.2.1", "2001:db8:1::1", "CF-Connecting-IP", "203.0.113.15", "cloudflare", 204},
+		{"aws6", "192.0.2.1", "2001:db8:2::1", "CloudFront-Viewer-Address", "203.0.113.15", "cloudfront", 204},
+		{"aws6 outside range", "192.0.2.1", "2001:db8:3::1", "CloudFront-Viewer-Address", "", "unknown", 410},
 		{"aws", "192.0.2.1", "198.51.100.129", "CloudFront-Viewer-Address", "203.0.113.15", "cloudfront", 204},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
