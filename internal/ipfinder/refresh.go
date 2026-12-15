@@ -10,13 +10,18 @@ import (
 	"github.com/ski-company/traefik-xrealip-fixer/internal/providers/cloudfront"
 )
 
-// Only background workers share this lock. Requests read the published data
-// under a separate lock and never wait for a download.
+type refreshSubscription struct {
+	ttl  time.Duration
+	auto bool
+	stop func() bool
+}
+
 type refreshJob struct {
-	scheduleMu  sync.Mutex
-	users       map[time.Duration]int
-	wake        chan struct{}
-	mu          sync.Mutex
+	scheduleMu sync.Mutex
+	users      map[*refreshSubscription]struct{}
+	wake       chan struct{}
+
+	// Only the source's worker accesses the download state.
 	lastSuccess time.Time
 	retryAt     time.Time
 	backoff     time.Duration
@@ -24,8 +29,6 @@ type refreshJob struct {
 
 // The second result tells one-shot callers whether to wait for a retry.
 func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) (time.Duration, bool) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
 	if delay := time.Until(j.retryAt); delay > 0 {
 		return delay, true
 	}
@@ -55,55 +58,31 @@ func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) 
 	return ttl, false
 }
 
-// All routers share the download lock and retry deadline. Stop once a
-// successful load is available, even if another router performed it.
-func (j *refreshJob) initialLoad(ctx context.Context, name string, ttl time.Duration, load func() error) {
-	for ctx.Err() == nil {
-		delay, retry := j.attempt(name, ttl, load)
-		if !retry {
-			return
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// One periodic worker per source, regardless of the number of routers.
-// Subscription changes never acquire the download lock.
+// One worker and retry timer per source, including initial-only downloads.
+// Subscription changes never wait for a download.
 func (j *refreshJob) start(ctx context.Context, name string, ttl time.Duration, auto bool, load func() error) {
 	if ctx.Err() != nil {
 		return
 	}
-	if !auto {
-		go j.initialLoad(ctx, name, ttl, load)
-		return
-	}
+	user := &refreshSubscription{ttl: ttl, auto: auto}
 	j.scheduleMu.Lock()
+	defer j.scheduleMu.Unlock()
 	if j.users == nil {
-		j.users = make(map[time.Duration]int)
+		j.users = make(map[*refreshSubscription]struct{})
 	}
-	j.users[ttl]++
+	j.users[user] = struct{}{}
+	user.stop = context.AfterFunc(ctx, func() {
+		j.scheduleMu.Lock()
+		delete(j.users, user)
+		j.notify()
+		j.scheduleMu.Unlock()
+	})
 	if j.wake == nil {
 		j.wake = make(chan struct{}, 1)
 		go j.loop(name, load)
 	} else {
 		j.notify()
 	}
-	j.scheduleMu.Unlock()
-	context.AfterFunc(ctx, func() {
-		j.scheduleMu.Lock()
-		j.users[ttl]--
-		if j.users[ttl] == 0 {
-			delete(j.users, ttl)
-		}
-		j.notify()
-		j.scheduleMu.Unlock()
-	})
 }
 
 // Called with scheduleMu held. One pending wake-up covers all changes.
@@ -118,7 +97,8 @@ func (j *refreshJob) loop(name string, load func() error) {
 	for {
 		j.scheduleMu.Lock()
 		var ttl time.Duration
-		for interval := range j.users {
+		for user := range j.users {
+			interval := user.ttl
 			if ttl == 0 || interval < ttl {
 				ttl = interval
 			}
@@ -130,7 +110,24 @@ func (j *refreshJob) loop(name string, load func() error) {
 		}
 		wake := j.wake
 		j.scheduleMu.Unlock()
-		delay, _ := j.attempt(name, ttl, load)
+		delay, retry := j.attempt(name, ttl, load)
+		if !retry {
+			// A shorter interval may have joined during the attempt.
+			// Recheck it before accepting a cached result for that router.
+			j.scheduleMu.Lock()
+			removed := false
+			for user := range j.users {
+				if !user.auto && user.ttl >= ttl {
+					user.stop()
+					delete(j.users, user)
+					removed = true
+				}
+			}
+			j.scheduleMu.Unlock()
+			if removed {
+				continue
+			}
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-wake:

@@ -114,7 +114,7 @@ func TestInitialRetryWithoutAutoRefresh(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
+	waitForSubscriptions(t, &c.refresh, 0)
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("expected one failure and one success, got %d calls", n)
 	}
@@ -124,19 +124,65 @@ func TestInitialRetryCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var j refreshJob
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		j.initialLoad(ctx, "test", time.Hour, func() error {
-			cancel()
-			return errors.New("offline")
-		})
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("cancelled worker still waiting for retry")
+	j.start(ctx, "test", time.Hour, false, func() error {
+		cancel()
+		return errors.New("offline")
+	})
+	waitForSubscriptions(t, &j, 0)
+}
+
+func waitForSubscriptions(t *testing.T, j *refreshJob, want int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		j.scheduleMu.Lock()
+		n, running := len(j.users), j.wake != nil
+		j.scheduleMu.Unlock()
+		if n == want && running == (want > 0) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d subscriptions, worker running=%t, want %d", n, running, want)
+		}
+		time.Sleep(time.Millisecond)
 	}
+}
+
+func TestSharedInitialRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first, cancelFirst := context.WithCancel(ctx)
+	var j refreshJob
+	j.backoff = 10 * time.Millisecond
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	load := func() error {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return errors.New("offline")
+		}
+		return nil
+	}
+	j.start(first, "test", time.Minute, false, load)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("initial load never started")
+	}
+	for i := 0; i < 20; i++ {
+		j.start(ctx, "test", time.Minute, false, load)
+	}
+	j.start(ctx, "test", time.Hour, true, load)
+	cancelFirst()
+	waitForSubscriptions(t, &j, 21)
+	close(release)
+	waitForSubscriptions(t, &j, 1)
+	if calls.Load() != 2 {
+		t.Fatalf("expected one failure and one shared retry, got %d calls", calls.Load())
+	}
+	cancel()
+	waitForSubscriptions(t, &j, 0)
 }
 
 func TestSharedRefresh(t *testing.T) {
@@ -170,19 +216,7 @@ func TestSharedRefresh(t *testing.T) {
 	c.mu.RUnlock()
 	close(release)
 	cancel()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		c.refresh.scheduleMu.Lock()
-		stopped := c.refresh.wake == nil
-		c.refresh.scheduleMu.Unlock()
-		if stopped {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("worker did not stop")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForSubscriptions(t, &c.refresh, 0)
 	if calls.Load() != 1 || c.updated.IsZero() {
 		t.Fatal("unexpected number of loads or missing data")
 	}
