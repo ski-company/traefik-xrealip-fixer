@@ -74,6 +74,7 @@ export default function () {
   const lines = body.split(/\r?\n/);
   check(res, {
     "client IP": () => lines.includes("X-Real-Ip: " + ip),
+    "forwarded chain": () => lines.includes("X-Forwarded-For: " + ip + ", 172.30.251.10"),
     "provider": () => lines.includes("X-Realip-Fixer-Provider: " + provider),
     "trusted": () => lines.includes("X-Realip-Fixer-Trusted: yes"),
     "no raw CDN headers or stale country": () =>

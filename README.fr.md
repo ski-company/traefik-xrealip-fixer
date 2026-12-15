@@ -14,7 +14,7 @@ Chaque requête est marquée via `X-Realip-Fixer-Trusted` (yes/no), `X-Realip-Fi
 - Sans proxy intermédiaire, conserver `directDepth: 0`. Le socket identifie le visiteur ou le relais CDN.
 - Derrière un ALB, autoriser uniquement les proxies immédiats dans `forwardedHeaders.trustedIPs` de Traefik et dans `trustedProxies` du plugin. Chaque proxy doit ajouter son pair à droite de XFF (mode ALB `append`). Restreindre aussi l’accès réseau à ces proxies.
 - Une profondeur positive sans `trustedProxies` empêche le chargement du middleware. Pour un ALB unique, conserver `directDepth: 1` et renseigner les CIDR réellement observés avant la mise à jour. Remplacer le réseau d’exemple ci-dessous.
-- La lecture de XFF s’arrête au premier saut non autorisé ou invalide. Les en-têtes XFF multiples sont ignorés. Le relais identifié doit appartenir au CDN annoncé. `trustip` ajoute uniquement des plages CDN.
+- La lecture de XFF s’arrête au premier saut non autorisé ou invalide. Traefik peut fusionner plusieurs en-têtes XFF avant le passage dans le plugin. Si le plugin reçoit encore plusieurs valeurs distinctes, il ignore la chaîne. Le relais identifié doit appartenir au CDN annoncé. `trustip` ajoute uniquement des plages CDN.
 - Si la chaîne XFF est absente, invalide ou se termine sur un proxy de confiance à la profondeur maximale, le dernier proxy identifié sert de repli avec `Trusted=no` et `Provider=unknown`. Dans ce cas, une requête avec un en-tête CDN reçoit un HTTP 410.
 - [Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) doit fournir l’adresse IP du visiteur sans port dans `CF-Connecting-IP`.
 - [CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) doit fournir l’IP et le port source dans `CloudFront-Viewer-Address` via la politique de requête à l’origine. En IPv6, le dernier composant est le port, avec ou sans crochets autour de l’adresse. En XFF, une IPv6 avec port exige les crochets.
@@ -50,11 +50,13 @@ http:
 ```
 
 ### Headers ajoutés / réécrits
-- `X-Real-IP` : IP sélectionnée, celle du relais pendant l’ouverture provisoire.
-- `X-Forwarded-For` : IP client sélectionnée.
+- `X-Real-IP` : adresse sélectionnée. Pour identifier le visiteur, utiliser cette valeur uniquement si `X-Realip-Fixer-Trusted: yes`.
+- `X-Forwarded-For` : le plugin remplace la chaîne par l’adresse sélectionnée. Par défaut, Traefik ajoute ensuite l’IP du pair immédiat. Par exemple, le service reçoit `203.0.113.1, 172.30.251.10` pour le visiteur `203.0.113.1` derrière le proxy `172.30.251.10`. En accès direct, la même IP peut apparaître deux fois.
 - `X-Realip-Fixer-Trusted` : `yes` ou `no`.
 - `X-Realip-Fixer-Provider` : `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country` : code ISO pays MaxMind GeoLite2 Country pour l’IP client validée, quand disponible.
+
+Pour conserver uniquement la valeur écrite par le plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) propose `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` dans la configuration statique. Ce réglage concerne toutes les routes du point d’entrée `web`, y compris celles sans ce middleware. Il est absent de Traefik 3.6.15.
 
 ### Codes de réponse
 - 410 Gone si les en-têtes CDN sont contradictoires ou dupliqués, si le relais est inconnu ou si l’adresse du visiteur fournie par un relais validé est incorrecte.

@@ -14,7 +14,7 @@ Each request is marked with `X-Realip-Fixer-Trusted` (`yes`/`no`), `X-Realip-Fix
 - Without an intermediate proxy, keep `directDepth: 0`. The socket identifies the visitor or CDN edge.
 - Behind an ALB, restrict both Traefik's `forwardedHeaders.trustedIPs` and the plugin's `trustedProxies` to the actual transport proxies. Each proxy must append its peer to XFF (ALB `append` mode). Restrict network access to those proxies.
 - Positive depth without `trustedProxies` prevents middleware initialization. For one ALB, keep `directDepth: 1` and configure the observed proxy CIDRs before upgrading. Replace the example network below.
-- XFF traversal stops at the first untrusted or invalid hop. Multiple XFF fields are ignored. The resulting edge must belong to the advertised CDN. Use `trustip` only for additional CDN ranges.
+- XFF traversal stops at the first untrusted or invalid hop. Traefik may merge multiple XFF fields before the plugin runs. If the plugin still receives separate values, it ignores the chain. The resulting edge must belong to the advertised CDN. Use `trustip` only for additional CDN ranges.
 - If a trusted proxy supplies no usable XFF chain or the depth limit leaves a proxy as the source, the last identified proxy is used with `Trusted=no` and `Provider=unknown`. In this case, requests carrying CDN headers receive HTTP 410.
 - [Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) must supply the visitor’s IP address without a port in `CF-Connecting-IP`.
 - Configure the [CloudFront origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) to send `CloudFront-Viewer-Address` with the source port. For IPv6, the last component is the port, with or without brackets around the address. In XFF, IPv6 with a port requires brackets.
@@ -50,11 +50,13 @@ http:
 ```
 
 ### Headers added / rewritten
-- `X-Real-IP`: selected address, including the edge during provisional access.
-- `X-Forwarded-For`: selected client IP.
+- `X-Real-IP`: selected address. Use this value to identify the visitor only when `X-Realip-Fixer-Trusted: yes`.
+- `X-Forwarded-For`: the plugin replaces the chain with the selected address. By default, Traefik then appends the immediate peer IP. For example, the backend receives `203.0.113.1, 172.30.251.10` for visitor `203.0.113.1` behind proxy `172.30.251.10`. Direct connections can show the same IP twice.
 - `X-Realip-Fixer-Trusted`: `yes` or `no`.
 - `X-Realip-Fixer-Provider`: `cloudflare`, `cloudfront`, `direct`, `unknown`.
 - `X-Country`: ISO country code from MaxMind GeoLite2 Country for the validated client IP, when available.
+
+To preserve only the value set by the plugin, [Traefik 3.7](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/entrypoints/) supports `entryPoints.web.forwardedHeaders.notAppendXForwardedFor: true` in the static configuration. This applies to every route on the `web` entry point, including routes without this middleware. Traefik 3.6.15 lacks this option.
 
 ### Response codes
 - 410 Gone for conflicting or duplicate CDN headers, unrecognized edges or an invalid viewer address from a verified edge.
