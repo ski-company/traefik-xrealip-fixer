@@ -39,3 +39,45 @@ func TestGeoCacheIsolation(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestGeoDownloadLifetime(t *testing.T) {
+	first, stopFirst := context.WithCancel(context.Background())
+	defer stopFirst()
+	second, stopSecond := context.WithCancel(context.Background())
+	defer stopSecond()
+	cfg := &config.Config{GeoLite2LicenseKey: "shared"}
+	cache, err := newGeoIPCache(first, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := newGeoIPCache(second, cfg)
+	if err != nil || other != cache {
+		t.Fatal("expected shared cache")
+	}
+	stopFirst()
+	deadline := time.Now().Add(time.Second)
+	for {
+		geoMu.Lock()
+		users := cache.users
+		geoMu.Unlock()
+		if users == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first router still registered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if cache.downloadCtx.Err() != nil {
+		t.Fatal("second router lost its download")
+	}
+	stopSecond()
+	select {
+	case <-cache.downloadCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("last router did not cancel the download")
+	}
+	if _, retry := cache.refresh.attempt("GeoLite2", time.Hour, cache.load); retry || !cache.refresh.lastSuccess.IsZero() {
+		t.Fatal("cancelled download scheduled a retry or counted as a success")
+	}
+}

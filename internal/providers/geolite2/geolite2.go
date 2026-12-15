@@ -4,6 +4,7 @@ package geolite2
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +66,7 @@ type Config struct {
 }
 
 // DownloadCountryDatabase fetches and extracts the GeoLite2 Country MMDB.
-func DownloadCountryDatabase(cfg Config) ([]byte, error) {
+func DownloadCountryDatabase(ctx context.Context, cfg Config) ([]byte, error) {
 	licenseKey := strings.TrimSpace(cfg.LicenseKey)
 	if licenseKey == "" {
 		return nil, errors.New("MaxMind GeoLite2 license key is required")
@@ -81,7 +82,11 @@ func DownloadCountryDatabase(cfg Config) ([]byte, error) {
 		return nil, err
 	}
 
-	resp, err := httpClient.Get(downloadURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return nil, errors.New("invalid GeoLite2 download request")
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, errors.New("GeoLite2 download failed")
 	}

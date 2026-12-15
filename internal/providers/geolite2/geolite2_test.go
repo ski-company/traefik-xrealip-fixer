@@ -4,11 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractCountryDatabase(t *testing.T) {
@@ -98,13 +100,13 @@ func TestDownload(t *testing.T) {
 	defer func() { httpClient = previous }()
 	const serverURL = "https://mirror.invalid"
 	cfg := Config{LicenseKey: "hidden-value", DownloadURL: serverURL + "/start"}
-	data, err := DownloadCountryDatabase(cfg)
+	data, err := DownloadCountryDatabase(context.Background(), cfg)
 	if err != nil || string(data) != "example" {
 		t.Fatalf("download: %v", err)
 	}
 	for _, endpoint := range []string{serverURL, "http://example.invalid", "https://hidden-value@host", "https://%zzhidden-value"} {
 		cfg.DownloadURL = endpoint
-		_, err = DownloadCountryDatabase(cfg)
+		_, err = DownloadCountryDatabase(context.Background(), cfg)
 		if err == nil || strings.Contains(err.Error(), "hidden-value") {
 			t.Fatal("unsafe endpoint or error")
 		}
@@ -152,4 +154,25 @@ func geoLite2Archive(t *testing.T, files map[string][]byte) []byte {
 	}
 
 	return buf.Bytes()
+}
+
+func TestCancelActiveDownload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := *httpClient
+	client.Transport = testTransport{handler: func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+			t.Error("active request did not receive cancellation")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}}
+	previous := httpClient
+	httpClient = &client
+	defer func() { httpClient = previous }()
+	if _, err := DownloadCountryDatabase(ctx, Config{LicenseKey: "test"}); err == nil {
+		t.Fatal("cancelled download succeeded")
+	}
 }

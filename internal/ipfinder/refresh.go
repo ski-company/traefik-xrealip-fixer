@@ -33,6 +33,9 @@ func (j *refreshJob) attempt(name string, ttl time.Duration, load func() error) 
 		return delay, false
 	}
 	if err := load(); err != nil {
+		if err == context.Canceled {
+			return ttl, false
+		}
 		j.backoff *= 2
 		if j.backoff == 0 {
 			j.backoff = 5 * time.Second

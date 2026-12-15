@@ -12,11 +12,13 @@ import (
 )
 
 type geoIPCache struct {
-	mu       sync.RWMutex
-	reader   *mmdb.Reader
-	settings geolite2.Config
-	refresh  refreshJob
-	users    int
+	mu          sync.RWMutex
+	reader      *mmdb.Reader
+	settings    geolite2.Config
+	downloadCtx context.Context
+	cancel      context.CancelFunc
+	refresh     refreshJob
+	users       int
 }
 
 // Keep one reader per active set of credentials and endpoint, including
@@ -38,7 +40,9 @@ func newGeoIPCache(ctx context.Context, cfg *config.Config) (*geoIPCache, error)
 	geoMu.Lock()
 	cache := geoCaches[settings]
 	if cache == nil {
-		cache = &geoIPCache{settings: settings}
+		// The first router can disappear while others still use this cache.
+		downloadCtx, cancel := context.WithCancel(context.Background())
+		cache = &geoIPCache{settings: settings, downloadCtx: downloadCtx, cancel: cancel}
 		geoCaches[settings] = cache
 	}
 	cache.users++
@@ -46,16 +50,23 @@ func newGeoIPCache(ctx context.Context, cfg *config.Config) (*geoIPCache, error)
 	context.AfterFunc(ctx, func() {
 		geoMu.Lock()
 		cache.users--
-		if cache.users == 0 {
+		last := cache.users == 0
+		if last {
 			delete(geoCaches, settings)
 		}
 		geoMu.Unlock()
+		if last {
+			cache.cancel()
+		}
 	})
 	return cache, nil
 }
 
 func (g *geoIPCache) load() error {
-	data, err := geolite2.DownloadCountryDatabase(g.settings)
+	data, err := geolite2.DownloadCountryDatabase(g.downloadCtx, g.settings)
+	if g.downloadCtx.Err() != nil {
+		return g.downloadCtx.Err()
+	}
 	if err != nil {
 		return err
 	}
